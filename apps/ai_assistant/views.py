@@ -45,8 +45,8 @@ def _fetch_openai_models(api_key, base_url):
         raise ValueError(f'Dịch vụ trả về lỗi {response.status_code}.')
     try:
         payload = response.json()
-    except ValueError:
-        raise ValueError('Dịch vụ trả về dữ liệu không hợp lệ.')
+    except ValueError as exc:
+        raise ValueError('Dịch vụ trả về dữ liệu không hợp lệ.') from exc
     return _extract_model_list(payload)
 
 
@@ -66,8 +66,8 @@ def _fetch_anthropic_models(api_key, base_url):
         raise ValueError(f'Dịch vụ trả về lỗi {response.status_code}.')
     try:
         payload = response.json()
-    except ValueError:
-        raise ValueError('Dịch vụ trả về dữ liệu không hợp lệ.')
+    except ValueError as exc:
+        raise ValueError('Dịch vụ trả về dữ liệu không hợp lệ.') from exc
     return _extract_model_list(payload)
 
 def _has_ai_key(user):

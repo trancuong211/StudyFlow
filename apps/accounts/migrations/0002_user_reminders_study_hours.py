@@ -1,4 +1,4 @@
-from django.db import migrations, models
+from django.db import migrations
 
 COLUMNS = {
     'email_reminders': 'boolean NOT NULL DEFAULT TRUE',

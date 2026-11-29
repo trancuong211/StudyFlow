@@ -1,25 +1,13 @@
-import json
-import logging
-from datetime import timedelta
-
-import requests
-from django.conf import settings
-from django.utils import timezone
-
-from apps.tasks.models import Task
-
-from .models import AIConfiguration, AIInsight
-
-logger = logging.getLogger(__name__)
-
 import hashlib
 import json
 import logging
 from collections import defaultdict
 from datetime import datetime, time, timedelta
+
 import requests
 from django.conf import settings
 from django.utils import timezone
+
 from apps.accounts.timezones import user_zone
 from apps.tasks.models import Task
 from apps.scheduler.models import ScheduleBlock
@@ -30,9 +18,7 @@ from apps.scheduler.progress import (
     remaining_minutes,
 )
 from apps.pomodoro.models import PomodoroSession
-from ai_service.api.schemas import RiskAnalysisRequest, RiskAnalysisResponse, DailySummaryRequest, DailySummaryResponse
-from ai_service.services.analyzer import AIAnalyzer
-from .models import AIInsight
+from .models import AIConfiguration, AIInsight
 
 logger = logging.getLogger(__name__)
 
