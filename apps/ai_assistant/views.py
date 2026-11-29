@@ -1,19 +1,19 @@
 import logging
+from datetime import datetime, timedelta
 
 import requests
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
-from django.shortcuts import redirect, render
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from .forms import AIConfigurationForm
 from .model_catalog import TIER_LABELS, classify_model_tier, detect_key_tier, sort_models
 from .models import AIConfiguration, AIInsight
-from .services import AIServiceBridge
 from .services import habit_analysis
-from django.views.decorators.http import require_POST
-from django.shortcuts import get_object_or_404
+from .tasks import generate_daily_summary, generate_deadline_insight
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +78,13 @@ def _has_ai_key(user):
     return bool(config.is_active and config.has_api_key)
 
 
+def _mark_pending(request, kind):
+    request.session['ai_pending'] = {
+        'kind': kind,
+        'since': timezone.now().isoformat(),
+    }
+
+
 @login_required
 def insights_view(request):
     """Trang xem danh sách các thông báo phân tích và cảnh báo của AI."""
@@ -86,25 +93,50 @@ def insights_view(request):
         'insights': insights,
         'habits': habit_analysis(request.user),
         'has_ai_key': _has_ai_key(request.user),
+        'pending': bool(request.session.get('ai_pending')),
     })
+
+
+@login_required
+def analysis_status(request):
+    """Trạng thái tác vụ phân tích AI đang chạy nền cho người dùng hiện tại."""
+    pending = request.session.get('ai_pending')
+    if not pending:
+        return JsonResponse({'status': 'idle'})
+    try:
+        since = datetime.fromisoformat(pending['since'])
+        kind = pending['kind']
+    except (KeyError, TypeError, ValueError):
+        request.session.pop('ai_pending', None)
+        return JsonResponse({'status': 'idle'})
+    if AIInsight.objects.filter(
+        user=request.user,
+        insight_type=kind,
+        created_at__gte=since - timedelta(seconds=5),
+    ).exists():
+        request.session.pop('ai_pending', None)
+        return JsonResponse({'status': 'done'})
+    if timezone.now() - since > timedelta(seconds=90):
+        request.session.pop('ai_pending', None)
+        return JsonResponse({'status': 'timeout'})
+    return JsonResponse({'status': 'pending'})
+
 
 @login_required
 @require_POST
 def generate_insight(request):
-    """Kích hoạt yêu cầu AI phân tích lại lịch và deadline."""
+    """Kích hoạt yêu cầu AI phân tích lại lịch và deadline ở chế độ nền."""
     if not _has_ai_key(request.user):
         messages.warning(request, 'Vui lòng nhập API key trong Cài đặt AI trước khi chạy phân tích.')
         return redirect('ai_assistant:settings')
+    _mark_pending(request, AIInsight.InsightType.DEADLINE_RISK)
     try:
-        insight = AIServiceBridge.analyze_schedule_and_deadlines(request.user)
+        generate_deadline_insight.delay(request.user.pk)
     except Exception:
-        logger.exception('Phân tích AI thất bại cho user_id=%s', request.user.pk)
-        messages.error(request, 'Không thể hoàn tất phân tích AI. Vui lòng thử lại sau.')
+        logger.exception('Không xếp được tác vụ phân tích AI cho user_id=%s', request.user.pk)
+        messages.error(request, 'Không thể bắt đầu phân tích AI. Vui lòng thử lại sau.')
     else:
-        if insight is None:
-            messages.error(request, 'Không thể gọi AI. Kiểm tra API key, credit và model đã chọn.')
-        else:
-            messages.success(request, f'AI đã hoàn tất phân tích: {insight.title}')
+        messages.info(request, 'AI đang phân tích lịch và deadline. Trang sẽ tự cập nhật.')
     return redirect('ai_assistant:insights')
 
 @login_required
@@ -201,16 +233,14 @@ def generate_summary(request):
     if not _has_ai_key(request.user):
         messages.warning(request, 'Vui lòng nhập API key trong Cài đặt AI trước khi tạo tóm tắt.')
         return redirect('ai_assistant:settings')
+    _mark_pending(request, AIInsight.InsightType.DAILY_SUMMARY)
     try:
-        insight = AIServiceBridge.daily_summary(request.user)
+        generate_daily_summary.delay(request.user.pk)
     except Exception:
-        logger.exception('Tạo tóm tắt AI thất bại cho user_id=%s', request.user.pk)
-        messages.error(request, 'Không thể tạo tóm tắt. Vui lòng thử lại sau.')
+        logger.exception('Không xếp được tác vụ tóm tắt AI cho user_id=%s', request.user.pk)
+        messages.error(request, 'Không thể bắt đầu tạo tóm tắt. Vui lòng thử lại sau.')
     else:
-        if insight is None:
-            messages.error(request, 'Không thể gọi AI. Kiểm tra API key, credit và model đã chọn.')
-        else:
-            messages.success(request, 'Đã cập nhật tóm tắt hôm nay.')
+        messages.info(request, 'AI đang tạo tóm tắt hôm nay. Trang sẽ tự cập nhật.')
     return redirect('ai_assistant:insights')
 
 

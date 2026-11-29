@@ -41,16 +41,21 @@ class AIInsight(models.Model):
         default='LOW',
         choices=[(x, x) for x in ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')]
     )
-    risk_level = models.CharField('Mức rủi ro', max_length=10, default='LOW', choices=[(x, x) for x in ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')])
     source = models.CharField('Nguồn phân tích', max_length=30, default='rules')
     context_fingerprint = models.CharField(max_length=64, blank=True, db_index=True)
     details = models.JSONField(default=dict, blank=True)
-    created_at = models.DateTimeField('Thời điểm tạo', auto_now_add=True)
+    created_at = models.DateTimeField('Thời điểm tạo', auto_now_add=True, db_index=True)
 
     class Meta:
         verbose_name = 'AI Insight'
         verbose_name_plural = 'Danh sách AI Insights'
         ordering = ['-created_at']
+        indexes = [
+            models.Index(
+                fields=['user', 'insight_type', 'is_dismissed', '-created_at'],
+                name='aiinsight_cache_lookup_idx',
+            ),
+        ]
 
     def __str__(self):
         return f"[{self.get_insight_type_display()}] {self.title}"

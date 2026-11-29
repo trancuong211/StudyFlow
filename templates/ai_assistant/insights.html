@@ -77,5 +77,37 @@
         </div>
         {% endfor %}
     </div>
+
+    {% if pending %}
+    <div class="card card--pad-lg" id="ai-pending" role="status" aria-live="polite">
+        <p class="empty__title">AI đang phân tích…</p>
+        <p class="empty__text">Kết quả sẽ tự cập nhật khi hoàn tất, bạn không cần tải lại trang.</p>
+    </div>
+    <script>
+    (function () {
+        var statusUrl = "{% url 'ai_assistant:analysis_status' %}";
+        var tries = 0;
+        function poll() {
+            fetch(statusUrl, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+                .then(function (response) { return response.json(); })
+                .then(function (data) {
+                    if (data.status === 'pending' && tries < 60) {
+                        tries += 1;
+                        setTimeout(poll, 2000);
+                    } else {
+                        window.location = "{% url 'ai_assistant:insights' %}";
+                    }
+                })
+                .catch(function () {
+                    if (tries < 60) {
+                        tries += 1;
+                        setTimeout(poll, 3000);
+                    }
+                });
+        }
+        setTimeout(poll, 1500);
+    })();
+    </script>
+    {% endif %}
 </div>
 {% endblock %}

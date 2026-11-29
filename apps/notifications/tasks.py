@@ -114,6 +114,8 @@ def daily_briefings():
                 deliver(existing)
                 continue
             insight = AIServiceBridge.daily_summary(user)
+            if insight is None:
+                continue
             item, created = Notification.objects.get_or_create(
                 dedup_key=key,
                 defaults={

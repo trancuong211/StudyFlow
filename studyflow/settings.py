@@ -179,10 +179,12 @@ CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = TIME_ZONE
+TESTING = 'test' in sys.argv
+CELERY_TASK_ALWAYS_EAGER = TESTING
+CELERY_TASK_EAGER_PROPAGATES = True
 
-# AI Service Settings
-AI_SERVICE_URL = os.getenv('AI_SERVICE_URL', '') or 'http://' + os.getenv('AI_SERVICE_HOSTPORT', 'localhost:8001')
-AI_SERVICE_TOKEN = os.getenv('AI_SERVICE_TOKEN', '')
+# AI Settings
+AI_REQUEST_TIMEOUT = float(os.getenv('AI_REQUEST_TIMEOUT', '15'))
 
 # HTTPS settings for trusted deployment proxies and secure cookies.
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
