@@ -142,7 +142,7 @@
             <div class="card ai-settings-note">
                 <p class="ai-settings-note__title">API key được bảo vệ</p>
                 <p>Key được mã hóa trước khi lưu vào database và không bao giờ hiển thị lại đầy đủ.</p>
-                <p>Khi nhập API key, hệ thống tự tải danh sách model mà key có thể dùng và gắn nhãn Miễn phí/Trả phí.</p>
+                <p>Khi nhập API key, hệ thống tự nhận diện key thuộc gói Miễn phí hay Trả phí, tải danh sách model mà key có thể dùng và gắn nhãn từng model.</p>
                 <p>Nếu chưa cấu hình key riêng, hệ thống sẽ dùng dịch vụ AI của máy chủ (nếu có), rồi mới đến phân tích dự phòng.</p>
             </div>
         </aside>
@@ -160,6 +160,9 @@
         var modelSelect = document.getElementById('model-select');
         var modelHidden = document.getElementById('{{ form.model_name.id_for_label }}');
         var modelStatus = document.getElementById('model-status');
+        var keyTierStatus = document.getElementById('key-tier-status');
+        var showPaidWrap = document.getElementById('show-paid-wrap');
+        var showPaidToggle = document.getElementById('show-paid-toggle');
         var manualToggle = document.getElementById('model-manual-toggle');
         var manualInput = document.getElementById('model-manual');
         var csrfInput = document.querySelector('[name=csrfmiddlewaretoken]');
@@ -180,6 +183,7 @@
             if (modelField) {
                 modelField.classList.toggle('hidden', !hasKey());
             }
+            if (!hasKey()) clearKeyTier();
         }
 
         function setStatus(text, isError) {
@@ -192,6 +196,23 @@
             if (modelHidden) modelHidden.value = value || '';
         }
 
+        function setKeyTier(tier, label, note) {
+            if (!keyTierStatus) return;
+            var text = 'API key: ' + (label || 'Không rõ');
+            if (note) text += ' — ' + note;
+            keyTierStatus.textContent = text;
+            keyTierStatus.classList.remove('hidden', 'text-emerald-600', 'text-amber-600', 'text-slate-400');
+            if (tier === 'free') keyTierStatus.classList.add('text-emerald-600');
+            else if (tier === 'paid') keyTierStatus.classList.add('text-amber-600');
+            else keyTierStatus.classList.add('text-slate-400');
+        }
+
+        function clearKeyTier() {
+            if (!keyTierStatus) return;
+            keyTierStatus.textContent = '';
+            keyTierStatus.classList.add('hidden');
+        }
+
         function showManual(show) {
             if (!manualInput) return;
             manualInput.classList.toggle('hidden', !show);
@@ -200,15 +221,59 @@
             }
         }
 
-        function populate(models) {
+        var lastModels = [];
+        var lastKeyTier = '';
+
+        function populate(models, keyTier) {
+            lastModels = models || [];
+            lastKeyTier = keyTier || '';
+            if (showPaidToggle) showPaidToggle.checked = false;
+            renderModels();
+        }
+
+        function renderModels() {
             if (!modelSelect) return;
             var previous = (modelHidden && modelHidden.value) || '';
             modelSelect.innerHTML = '';
 
-            if (!models.length) {
+            var allModels = lastModels;
+            var keyTier = lastKeyTier;
+
+            if (!allModels.length) {
+                if (showPaidWrap) showPaidWrap.classList.add('hidden');
                 modelSelect.innerHTML = '<option value="">Không có model khả dụng</option>';
                 setHiddenValue('');
                 setStatus('Không tìm thấy model nào cho API key này. Bạn có thể nhập model thủ công.', true);
+                showManual(true);
+                return;
+            }
+
+            var freeCount = 0;
+            var paidCount = 0;
+            var unknownCount = 0;
+            var firstFreeId = '';
+
+            allModels.forEach(function (model) {
+                if (model.tier === 'free') {
+                    freeCount++;
+                    if (!firstFreeId) firstFreeId = model.id;
+                } else if (model.tier === 'paid') paidCount++;
+                else unknownCount++;
+            });
+
+            var hidePaid = keyTier === 'free' && !(showPaidToggle && showPaidToggle.checked);
+            var visibleModels = hidePaid
+                ? allModels.filter(function (model) { return model.tier === 'free'; })
+                : allModels;
+
+            if (showPaidWrap) {
+                showPaidWrap.classList.toggle('hidden', !(keyTier === 'free' && paidCount > 0));
+            }
+
+            if (!visibleModels.length) {
+                modelSelect.innerHTML = '<option value="">Không có model dùng được</option>';
+                setHiddenValue('');
+                setStatus('Key gói miễn phí nhưng dịch vụ này không có model miễn phí. Chọn OpenRouter/Gemini/Groq/Ollama hoặc bật "Hiện cả model trả phí".', true);
                 showManual(true);
                 return;
             }
@@ -218,21 +283,12 @@
             placeholder.textContent = 'Chọn model...';
             modelSelect.appendChild(placeholder);
 
-            var freeCount = 0;
-            var paidCount = 0;
-            var unknownCount = 0;
             var hasPrevious = false;
-
-            models.forEach(function (model) {
-                if (model.tier === 'free') freeCount++;
-                else if (model.tier === 'paid') paidCount++;
-                else unknownCount++;
-
+            visibleModels.forEach(function (model) {
                 var option = document.createElement('option');
                 option.value = model.id;
                 option.textContent = model.id + '  •  ' + model.tier_label;
                 modelSelect.appendChild(option);
-
                 if (model.id === previous) hasPrevious = true;
             });
 
@@ -240,14 +296,16 @@
                 modelSelect.value = previous;
                 setHiddenValue(previous);
             } else {
-                modelSelect.value = models[0].id;
-                setHiddenValue(models[0].id);
+                var fallback = (keyTier === 'free' && firstFreeId) ? firstFreeId : visibleModels[0].id;
+                modelSelect.value = fallback;
+                setHiddenValue(fallback);
             }
 
-            var parts = ['Tìm thấy ' + models.length + ' model'];
+            var parts = ['Tìm thấy ' + allModels.length + ' model'];
             if (freeCount) parts.push(freeCount + ' miễn phí');
             if (paidCount) parts.push(paidCount + ' trả phí');
             if (unknownCount) parts.push(unknownCount + ' không rõ');
+            if (hidePaid && paidCount) parts.push('đã ẩn ' + paidCount + ' model trả phí');
             setStatus(parts.join(' • '), false);
             showManual(false);
         }
@@ -265,6 +323,7 @@
             lastSignature = signature;
 
             setStatus('Đang tải danh sách model...', false);
+            clearKeyTier();
             if (modelSelect) modelSelect.disabled = true;
 
             var body = new URLSearchParams();
@@ -292,10 +351,12 @@
                         showManual(true);
                         return;
                     }
-                    populate(result.data.models || []);
+                    setKeyTier(result.data.key_tier, result.data.key_tier_label, result.data.key_note);
+                    populate(result.data.models || [], result.data.key_tier);
                 })
                 .catch(function () {
                     lastSignature = '';
+                    clearKeyTier();
                     setStatus('Không kết nối được máy chủ để tải model.', true);
                     showManual(true);
                 })
@@ -315,6 +376,9 @@
             modelSelect.addEventListener('change', function () {
                 setHiddenValue(modelSelect.value);
             });
+        }
+        if (showPaidToggle) {
+            showPaidToggle.addEventListener('change', renderModels);
         }
         if (manualToggle) {
             manualToggle.addEventListener('click', function () {
@@ -349,6 +413,30 @@
                 }
             });
         }
+
+        var providerButtons = document.querySelectorAll('.free-provider-btn');
+        Array.prototype.forEach.call(providerButtons, function (btn) {
+            btn.addEventListener('click', function () {
+                var url = btn.getAttribute('data-base-url');
+                if (baseUrlInput && url) {
+                    baseUrlInput.value = url;
+                }
+                if (providerInput && providerInput.value !== 'custom') {
+                    providerInput.value = 'custom';
+                }
+                setHiddenValue('');
+                if (modelSelect) {
+                    modelSelect.innerHTML = '<option value="">Chọn model...</option>';
+                }
+                lastSignature = '';
+                updateVisibility();
+                if (hasKey()) {
+                    scheduleLoad();
+                } else if (keyInput) {
+                    keyInput.focus();
+                }
+            });
+        });
 
         updateVisibility();
         if (hasKey()) {

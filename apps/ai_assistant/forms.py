@@ -36,6 +36,7 @@ class AIConfigurationForm(forms.ModelForm):
             'base_url': forms.URLInput(attrs={
                 'class': INPUT_CLASS,
                 'placeholder': 'https://openrouter.ai/api/v1',
+                'list': 'base-url-presets',
             }),
         }
 

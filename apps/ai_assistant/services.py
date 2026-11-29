@@ -141,52 +141,12 @@ class AIServiceBridge:
             for t in upcoming_tasks
         ]
 
-        payload = {
-            'user_id': user.id,
-            'current_time': now.isoformat(),
-            'tasks': task_payload,
-        }
-
-        # Ưu tiên cấu hình AI riêng của người dùng (provider + API key của họ).
+        # Chỉ phân tích khi người dùng đã cấu hình API key riêng.
         config = cls._get_user_config(user)
-        if config and config.is_active and config.has_api_key:
-            insight = cls._call_user_ai(user, config, task_payload, now)
-            if insight is not None:
-                return insight
-            # Người dùng đã tự cấu hình key: không âm thầm dùng key server.
-            return cls._heuristic_risk_analysis(user, upcoming_tasks)
+        if not (config and config.is_active and config.has_api_key):
+            return None
 
-        try:
-            url = f"{settings.AI_SERVICE_URL}/api/v1/analyze-risks"
-            response = requests.post(url, json=payload, timeout=8)
-            if response.status_code == 200:
-                result = response.json()
-                insight = AIInsight.objects.create(
-                    user=user,
-                    insight_type=AIInsight.InsightType.DEADLINE_RISK,
-                    title=result.get('title', 'Phân tích rủi ro deadline'),
-                    content=result.get('summary', ''),
-                    actionable_advice=result.get('advice', ''),
-                    risk_level=cls._normalize_risk_level(result.get('risk_level'), 'MEDIUM'),
-                    source='ai_service',
-                )
-                return insight
-        except Exception:
-            logger.warning('AI service không khả dụng, dùng phân tích dự phòng.', exc_info=True)
-
-        # Mọi nhánh lỗi (non-200, exception, JSON sai) đều rơi về phân tích heuristic
-        return cls._heuristic_risk_analysis(user, upcoming_tasks)
-        payload = planning_context(user)
-        kind = AIInsight.InsightType.DEADLINE_RISK
-        cached, fingerprint = cls._cached(user, kind, payload)
-        if cached:
-            return cached
-        parsed = RiskAnalysisRequest.model_validate(payload)
-        baseline = AIAnalyzer.analyze_risks(parsed.tasks, parsed.current_time, parsed.habits, use_llm=False)
-        result = cls._request('analyze-risks', payload, RiskAnalysisResponse, baseline)
-        return AIInsight.objects.create(user=user, insight_type=kind, title=result.title[:200],
-            content=result.summary, actionable_advice=result.advice, risk_level=baseline.risk_level,
-            source=result.source, context_fingerprint=fingerprint, details={'habits': payload['habits']})
+        return cls._call_user_ai(user, config, task_payload, now)
 
     @staticmethod
     def _get_user_config(user):
@@ -224,6 +184,54 @@ class AIServiceBridge:
             content=data['summary'],
             actionable_advice=data['advice'],
             risk_level=cls._normalize_risk_level(data.get('risk_level'), 'MEDIUM'),
+            source=config.provider,
+            details={'provider': config.provider, 'model': config.get_model_name()},
+        )
+
+    @classmethod
+    def _call_user_summary(cls, user, config, tasks, now):
+        """Tạo tóm tắt hôm nay bằng model từ API key của người dùng."""
+        api_key = config.get_api_key()
+        if not api_key:
+            return None
+
+        tasks_text = '\n'.join([
+            f"- {t['title']} (Hạn: {t['deadline']}, Ưu tiên: {t['priority']}, "
+            f"Thời lượng: {t['estimated_duration']}m, Đã xếp lịch: {t['is_scheduled']})"
+            for t in tasks
+        ]) or '(không có task nào đến hạn hôm nay)'
+
+        prompt = (
+            'Bạn là trợ lý AI về năng suất học tập. Hãy tóm tắt ngắn gọn kế hoạch học tập hôm nay '
+            'dựa trên dữ liệu dưới đây. Trả về DUY NHẤT một đối tượng JSON (không kèm markdown) với các khóa: '
+            '"title" (tiêu đề ngắn), "summary" (2-4 câu), '
+            '"advice" (1-2 câu khích lệ/hành động), '
+            '"risk_level" (một trong LOW, MEDIUM, HIGH, CRITICAL).\n\n'
+            f'Thời điểm hiện tại: {now.isoformat()}\n'
+            f'Các task hôm nay:\n{tasks_text}'
+        )
+
+        try:
+            if config.provider == AIConfiguration.Provider.ANTHROPIC:
+                content = cls._call_anthropic(api_key, config, prompt)
+            else:
+                content = cls._call_openai(api_key, config, prompt)
+        except Exception:
+            logger.warning(
+                'Gọi AI tóm tắt bằng key của user_id=%s thất bại.',
+                user.pk,
+                exc_info=True,
+            )
+            return None
+
+        data = cls._parse_ai_content(content)
+        return AIInsight.objects.create(
+            user=user,
+            insight_type=AIInsight.InsightType.DAILY_SUMMARY,
+            title=data['title'][:200],
+            content=data['summary'],
+            actionable_advice=data['advice'],
+            risk_level=cls._normalize_risk_level(data.get('risk_level'), 'LOW'),
             source=config.provider,
             details={'provider': config.provider, 'model': config.get_model_name()},
         )
@@ -348,27 +356,19 @@ class AIServiceBridge:
             risk_level=risk_level,
             source='rules',
         )
+    @classmethod
     def daily_summary(cls, user):
+        config = cls._get_user_config(user)
+        if not (config and config.is_active and config.has_api_key):
+            return None
+
         context = planning_context(user)
         zone = user_zone(user)
-        today = timezone.now().astimezone(zone).date()
+        now = timezone.now()
+        today = now.astimezone(zone).date()
         start = datetime.combine(today, time.min, zone)
-        end = datetime.combine(today+timedelta(days=1), time.min, zone)
+        end = datetime.combine(today + timedelta(days=1), time.min, zone)
         blocks = list(ScheduleBlock.objects.filter(user=user, start_time__lt=end, end_time__gt=start))
         ids = {b.task_id for b in blocks}
         tasks = [t for t in context['tasks'] if t['id'] in ids or datetime.fromisoformat(t['deadline']) < end]
-        payload = {'user_id': user.pk, 'date': today.isoformat(), 'tasks_due_today': tasks,
-                   'scheduled_blocks_count': len(blocks),
-                   'scheduled_minutes': sum(max(0, int((min(b.end_time, end)-max(b.start_time, start)).total_seconds()/60)) for b in blocks),
-                   'daily_goal_minutes': user.daily_study_goal_hours*60, 'habits': context['habits']}
-        kind = AIInsight.InsightType.DAILY_SUMMARY
-        cached, fingerprint = cls._cached(user, kind, payload)
-        if cached:
-            return cached
-        parsed = DailySummaryRequest.model_validate(payload)
-        fallback = AIAnalyzer.daily_summary(parsed.tasks_due_today, parsed.scheduled_blocks_count,
-                    parsed.scheduled_minutes, parsed.daily_goal_minutes, parsed.habits, use_llm=False)
-        result = cls._request('daily-summary', payload, DailySummaryResponse, fallback)
-        return AIInsight.objects.create(user=user, insight_type=kind, title=result.headline[:200],
-            content=result.summary_text, actionable_advice=result.encouragement, source=result.source,
-            context_fingerprint=fingerprint, details={'priorities': result.key_priorities, 'habits': context['habits']})
+        return cls._call_user_summary(user, config, tasks, now)

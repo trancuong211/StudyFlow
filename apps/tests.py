@@ -311,26 +311,56 @@ class AIAssistantTests(TestCase):
         response = self.client.get(reverse('ai_assistant:generate_insight'))
         self.assertEqual(response.status_code, 405)
 
-    def test_service_error_falls_back_to_heuristic(self):
-        fake_response = mock.Mock(status_code=500)
-        with mock.patch('apps.ai_assistant.services.requests.post', return_value=fake_response):
-            response = self.client.post(reverse('ai_assistant:generate_insight'))
-        self.assertEqual(response.status_code, 302)
-        self.assertTrue(AIInsight.objects.filter(user=self.user).exists())
+    def test_generate_insight_without_key_redirects_to_settings(self):
+        response = self.client.post(reverse('ai_assistant:generate_insight'))
+        self.assertRedirects(response, reverse('ai_assistant:settings'))
+        self.assertFalse(AIInsight.objects.filter(user=self.user).exists())
 
-    def test_service_exception_falls_back_to_heuristic(self):
-        with mock.patch('apps.ai_assistant.services.requests.post', side_effect=Exception('boom')):
+    def test_generate_insight_with_key_and_model_error_creates_no_insight(self):
+        config = AIConfiguration.objects.create(user=self.user, provider='openai')
+        config.set_api_key('sk-user-key')
+        config.save()
+        with mock.patch('openai.OpenAI', side_effect=Exception('boom')):
             response = self.client.post(reverse('ai_assistant:generate_insight'))
         self.assertEqual(response.status_code, 302)
-        self.assertTrue(AIInsight.objects.filter(user=self.user).exists())
+        self.assertFalse(AIInsight.objects.filter(user=self.user).exists())
 
-    def test_bad_json_falls_back_to_heuristic(self):
-        fake_response = mock.Mock(status_code=200)
-        fake_response.json.side_effect = ValueError('not json')
-        with mock.patch('apps.ai_assistant.services.requests.post', return_value=fake_response):
+    def test_generate_insight_with_non_json_content_still_creates_insight(self):
+        config = AIConfiguration.objects.create(user=self.user, provider='openai')
+        config.set_api_key('sk-user-key')
+        config.save()
+        message = mock.Mock(content='phan hoi khong phai json')
+        fake_response = mock.Mock(choices=[mock.Mock(message=message)])
+        fake_client = mock.Mock()
+        fake_client.chat.completions.create.return_value = fake_response
+        with mock.patch('openai.OpenAI', return_value=fake_client):
             response = self.client.post(reverse('ai_assistant:generate_insight'))
         self.assertEqual(response.status_code, 302)
-        self.assertTrue(AIInsight.objects.filter(user=self.user).exists())
+        insight = AIInsight.objects.filter(user=self.user).latest('created_at')
+        self.assertEqual(insight.content, 'phan hoi khong phai json')
+        self.assertEqual(insight.source, 'openai')
+
+    def test_daily_summary_without_key_redirects_to_settings(self):
+        response = self.client.post(reverse('ai_assistant:daily_summary'))
+        self.assertRedirects(response, reverse('ai_assistant:settings'))
+        self.assertFalse(
+            AIInsight.objects.filter(user=self.user, insight_type='DAILY_SUMMARY').exists()
+        )
+
+    def test_daily_summary_with_key_uses_model(self):
+        config = AIConfiguration.objects.create(user=self.user, provider='openai')
+        config.set_api_key('sk-user-key')
+        config.save()
+        message = mock.Mock(content='{"title": "Tóm tắt AI", "summary": "Nội dung", "advice": "Cố lên", "risk_level": "LOW"}')
+        fake_response = mock.Mock(choices=[mock.Mock(message=message)])
+        fake_client = mock.Mock()
+        fake_client.chat.completions.create.return_value = fake_response
+        with mock.patch('openai.OpenAI', return_value=fake_client):
+            response = self.client.post(reverse('ai_assistant:daily_summary'))
+        self.assertEqual(response.status_code, 302)
+        insight = AIInsight.objects.filter(user=self.user, insight_type='DAILY_SUMMARY').latest('created_at')
+        self.assertEqual(insight.title, 'Tóm tắt AI')
+        self.assertEqual(insight.source, 'openai')
 
     def test_insights_page_returns_200(self):
         response = self.client.get(reverse('ai_assistant:insights'))
@@ -406,6 +436,60 @@ class AIAssistantTests(TestCase):
         self.assertEqual(tiers['meta-llama/llama-3-8b-instruct:free'], 'free')
         self.assertEqual(tiers['openai/gpt-4o'], 'paid')
         self.assertEqual(payload['models'][0]['tier'], 'free')
+
+    def test_models_endpoint_detects_openrouter_free_key(self):
+        models_response = mock.Mock(status_code=200)
+        models_response.json.return_value = {
+            'data': [
+                {'id': 'meta-llama/llama-3-8b-instruct:free', 'pricing': {'prompt': '0', 'completion': '0'}},
+                {'id': 'openai/gpt-4o', 'pricing': {'prompt': '0.000005', 'completion': '0.000015'}},
+            ]
+        }
+        key_response = mock.Mock(status_code=200)
+        key_response.json.return_value = {'data': {'is_free_tier': True}}
+
+        def fake_get(url, **kwargs):
+            return key_response if url.endswith('/key') else models_response
+
+        with mock.patch('apps.ai_assistant.views.requests.get', side_effect=fake_get):
+            response = self.client.post(reverse('ai_assistant:models'), {
+                'provider': 'custom',
+                'base_url': 'https://openrouter.ai/api/v1',
+                'api_key': 'sk-or-free',
+            })
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload['key_tier'], 'free')
+        self.assertEqual(payload['key_tier_label'], 'Miễn phí')
+
+    def test_models_endpoint_detects_openrouter_paid_key(self):
+        models_response = mock.Mock(status_code=200)
+        models_response.json.return_value = {'data': [{'id': 'openai/gpt-4o'}]}
+        key_response = mock.Mock(status_code=200)
+        key_response.json.return_value = {'data': {'is_free_tier': False}}
+
+        def fake_get(url, **kwargs):
+            return key_response if url.endswith('/key') else models_response
+
+        with mock.patch('apps.ai_assistant.views.requests.get', side_effect=fake_get):
+            response = self.client.post(reverse('ai_assistant:models'), {
+                'provider': 'custom',
+                'base_url': 'https://openrouter.ai/api/v1',
+                'api_key': 'sk-or-paid',
+            })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['key_tier'], 'paid')
+
+    def test_detect_key_tier_heuristics(self):
+        from apps.ai_assistant.model_catalog import detect_key_tier
+
+        self.assertEqual(detect_key_tier('openai', '', 'sk-x')['tier'], 'paid')
+        self.assertEqual(detect_key_tier('custom', 'https://api.groq.com/openai/v1', 'gsk-x')['tier'], 'free')
+        self.assertEqual(detect_key_tier('openai', 'https://api.groq.com/openai/v1', 'gsk-x')['tier'], 'free')
+        self.assertEqual(detect_key_tier('openai', 'https://generativelanguage.googleapis.com/v1beta/openai/', 'gm-x')['tier'], 'free')
+        self.assertEqual(detect_key_tier('custom', '', 'x')['tier'], 'unknown')
 
     def test_user_config_uses_own_key_not_fastapi(self):
         config = AIConfiguration.objects.create(user=self.user, provider='openai')

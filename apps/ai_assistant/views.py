@@ -8,7 +8,7 @@ from django.shortcuts import redirect, render
 from django.views.decorators.http import require_POST
 
 from .forms import AIConfigurationForm
-from .model_catalog import TIER_LABELS, classify_model_tier, sort_models
+from .model_catalog import TIER_LABELS, classify_model_tier, detect_key_tier, sort_models
 from .models import AIConfiguration, AIInsight
 from .services import AIServiceBridge
 from .services import habit_analysis
@@ -70,23 +70,41 @@ def _fetch_anthropic_models(api_key, base_url):
         raise ValueError('Dịch vụ trả về dữ liệu không hợp lệ.')
     return _extract_model_list(payload)
 
+def _has_ai_key(user):
+    try:
+        config = user.ai_config
+    except AIConfiguration.DoesNotExist:
+        return False
+    return bool(config.is_active and config.has_api_key)
+
+
 @login_required
 def insights_view(request):
     """Trang xem danh sách các thông báo phân tích và cảnh báo của AI."""
     insights = AIInsight.objects.filter(user=request.user, is_dismissed=False)[:50]
-    return render(request, 'ai_assistant/insights.html', {'insights': insights, 'habits': habit_analysis(request.user)})
+    return render(request, 'ai_assistant/insights.html', {
+        'insights': insights,
+        'habits': habit_analysis(request.user),
+        'has_ai_key': _has_ai_key(request.user),
+    })
 
 @login_required
 @require_POST
 def generate_insight(request):
     """Kích hoạt yêu cầu AI phân tích lại lịch và deadline."""
+    if not _has_ai_key(request.user):
+        messages.warning(request, 'Vui lòng nhập API key trong Cài đặt AI trước khi chạy phân tích.')
+        return redirect('ai_assistant:settings')
     try:
         insight = AIServiceBridge.analyze_schedule_and_deadlines(request.user)
     except Exception:
         logger.exception('Phân tích AI thất bại cho user_id=%s', request.user.pk)
         messages.error(request, 'Không thể hoàn tất phân tích AI. Vui lòng thử lại sau.')
     else:
-        messages.success(request, f'AI đã hoàn tất phân tích: {insight.title}')
+        if insight is None:
+            messages.error(request, 'Không thể gọi AI. Kiểm tra API key, credit và model đã chọn.')
+        else:
+            messages.success(request, f'AI đã hoàn tất phân tích: {insight.title}')
     return redirect('ai_assistant:insights')
 
 @login_required
@@ -167,13 +185,32 @@ def ai_models(request):
         })
 
     models = sort_models(models)
-    return JsonResponse({'models': models, 'count': len(models), 'error': None})
+    key_tier = detect_key_tier(provider, base_url, api_key, http_get=requests.get)
+    return JsonResponse({
+        'models': models,
+        'count': len(models),
+        'error': None,
+        'key_tier': key_tier['tier'],
+        'key_tier_label': key_tier['label'],
+        'key_note': key_tier['note'],
+    })
 
 @login_required
 @require_POST
 def generate_summary(request):
-    AIServiceBridge.daily_summary(request.user)
-    messages.success(request, 'Đã cập nhật tóm tắt hôm nay.')
+    if not _has_ai_key(request.user):
+        messages.warning(request, 'Vui lòng nhập API key trong Cài đặt AI trước khi tạo tóm tắt.')
+        return redirect('ai_assistant:settings')
+    try:
+        insight = AIServiceBridge.daily_summary(request.user)
+    except Exception:
+        logger.exception('Tạo tóm tắt AI thất bại cho user_id=%s', request.user.pk)
+        messages.error(request, 'Không thể tạo tóm tắt. Vui lòng thử lại sau.')
+    else:
+        if insight is None:
+            messages.error(request, 'Không thể gọi AI. Kiểm tra API key, credit và model đã chọn.')
+        else:
+            messages.success(request, 'Đã cập nhật tóm tắt hôm nay.')
     return redirect('ai_assistant:insights')
 
 
