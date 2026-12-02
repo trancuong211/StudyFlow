@@ -75,7 +75,7 @@ def _has_ai_key(user):
         config = user.ai_config
     except AIConfiguration.DoesNotExist:
         return False
-    return bool(config.is_active and config.has_api_key)
+    return bool(config.is_active and config.get_api_key())
 
 
 def _mark_pending(request, kind):
@@ -131,7 +131,7 @@ def generate_insight(request):
         return redirect('ai_assistant:settings')
     _mark_pending(request, AIInsight.InsightType.DEADLINE_RISK)
     try:
-        generate_deadline_insight.delay(request.user.pk)
+        generate_deadline_insight.delay(request.user.pk, True)
     except Exception:
         logger.exception('Không xếp được tác vụ phân tích AI cho user_id=%s', request.user.pk)
         messages.error(request, 'Không thể bắt đầu phân tích AI. Vui lòng thử lại sau.')
@@ -235,7 +235,7 @@ def generate_summary(request):
         return redirect('ai_assistant:settings')
     _mark_pending(request, AIInsight.InsightType.DAILY_SUMMARY)
     try:
-        generate_daily_summary.delay(request.user.pk)
+        generate_daily_summary.delay(request.user.pk, True)
     except Exception:
         logger.exception('Không xếp được tác vụ tóm tắt AI cho user_id=%s', request.user.pk)
         messages.error(request, 'Không thể bắt đầu tạo tóm tắt. Vui lòng thử lại sau.')

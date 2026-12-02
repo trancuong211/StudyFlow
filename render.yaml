@@ -10,6 +10,10 @@ envVarGroups:
         value: "False"
       - key: PYTHON_VERSION
         value: "3.11.11"
+      - key: EMAIL_PORT
+        value: "587"
+      - key: EMAIL_USE_TLS
+        value: "True"
 services:
   - type: web
     name: studyflow-web
@@ -35,6 +39,16 @@ services:
       - key: CELERY_RESULT_BACKEND
         fromService:
           { name: studyflow-redis, type: keyvalue, property: connectionString }
+      - key: SITE_URL
+        sync: false
+      - key: EMAIL_HOST
+        sync: false
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
+      - key: DEFAULT_FROM_EMAIL
+        sync: false
   - type: worker
     name: studyflow-worker
     runtime: python
@@ -53,6 +67,14 @@ services:
         fromService:
           { name: studyflow-redis, type: keyvalue, property: connectionString }
       - key: SITE_URL
+        sync: false
+      - key: EMAIL_HOST
+        sync: false
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
+      - key: DEFAULT_FROM_EMAIL
         sync: false
   - type: worker
     name: studyflow-beat

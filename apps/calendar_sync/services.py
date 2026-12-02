@@ -8,6 +8,7 @@ from datetime import timezone as dt_timezone
 import httplib2
 from django.db import transaction
 from django.utils import timezone
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_httplib2 import AuthorizedHttp
@@ -21,6 +22,25 @@ from apps.scheduler.models import ScheduleBlock
 from .models import CalendarExport, GoogleCalendarEvent, GoogleCalendarToken
 
 logger = logging.getLogger(__name__)
+
+
+def _mark_reauth(token, reason):
+    """Đánh dấu token Google cần kết nối lại và tạo tối đa một thông báo."""
+    reason = (reason or 'invalid_grant')[:255]
+    token.needs_reauth = True
+    token.last_error = reason
+    token.save(update_fields=['needs_reauth', 'last_error'])
+    Notification.objects.get_or_create(
+        dedup_key=f'google-reauth:{token.user_id}',
+        defaults={
+            'user_id': token.user_id,
+            'title': 'Google Calendar cần kết nối lại',
+            'content': (
+                'Quyền truy cập Google Calendar đã bị thu hồi hoặc hết hiệu lực. '
+                'Vào Cài đặt Google Calendar để kết nối lại tài khoản.'
+            ),
+        },
+    )
 
 
 def calendar_client(token):
@@ -40,6 +60,7 @@ def calendar_client(token):
     )
     if not credentials.valid:
         if not credentials.refresh_token:
+            _mark_reauth(token, 'missing_refresh_token')
             raise ValueError("Phiên Google đã hết hạn. Hãy kết nối lại tài khoản.")
 
         class BoundedRequest(Request):
@@ -47,7 +68,12 @@ def calendar_client(token):
                 kwargs["timeout"] = 10
                 return super().__call__(*args, **kwargs)
 
-        credentials.refresh(BoundedRequest())
+        try:
+            credentials.refresh(BoundedRequest())
+        except RefreshError as exc:
+            if "invalid_grant" in str(exc):
+                _mark_reauth(token, str(exc))
+            raise
     token.access_token = credentials.token
     token.refresh_token = credentials.refresh_token or token.refresh_token
     token.expiry = (
@@ -55,8 +81,17 @@ def calendar_client(token):
         if credentials.expiry
         else None
     )
+    token.needs_reauth = False
+    token.last_error = ''
     token.save(
-        update_fields=["access_token", "refresh_token", "client_secret", "expiry"]
+        update_fields=[
+            "access_token",
+            "refresh_token",
+            "client_secret",
+            "expiry",
+            "needs_reauth",
+            "last_error",
+        ]
     )
     return build(
         "calendar",
@@ -157,6 +192,8 @@ def _export_block(user, token, events_api, block, zone):
     }
     fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
     mapping = CalendarExport.objects.filter(user=user, block=block).first()
+    if mapping and mapping.fingerprint == fingerprint:
+        return mapping
     if mapping:
         try:
             remote = events_api.get(

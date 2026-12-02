@@ -101,14 +101,13 @@ class ScheduleOptimizer:
                     if allocation <= 0 or (allocation < 15 and allocation < needed):
                         break
                     finish = start + timedelta(minutes=allocation)
-                    b = ScheduleBlock.objects.create(user=self.user, task=task, title=f'[Học] {task.title}',
+                    b = ScheduleBlock(user=self.user, task=task, title=f'[Học] {task.title}',
                             start_time=start, end_time=finish, is_auto_generated=True)
                     created.append(b)
                     needed -= allocation
                     load[day] += allocation
                     start = finish + timedelta(minutes=15)
                     slots[i] = (start, end)
-            refresh_scheduled(task, now=now, busy=busy, focus=task_focus)
             if needed:
                 if task.deadline <= now:
                     reason = 'Đã quá deadline'
@@ -120,4 +119,8 @@ class ScheduleOptimizer:
                               'và giới hạn mỗi ngày')
                 self.report.append({'task_id': task.pk, 'title': task.title,
                                     'missing_minutes': needed, 'reason': reason})
+        if created:
+            ScheduleBlock.objects.bulk_create(created)
+        for task in tasks:
+            refresh_scheduled(task, now=now, busy=busy, focus=focus.get(task.pk, 0))
         return created

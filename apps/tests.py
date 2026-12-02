@@ -316,14 +316,16 @@ class AIAssistantTests(TestCase):
         self.assertRedirects(response, reverse('ai_assistant:settings'))
         self.assertFalse(AIInsight.objects.filter(user=self.user).exists())
 
-    def test_generate_insight_with_key_and_model_error_creates_no_insight(self):
+    def test_generate_insight_with_key_and_model_error_falls_back_to_rules(self):
         config = AIConfiguration.objects.create(user=self.user, provider='openai')
         config.set_api_key('sk-user-key')
         config.save()
         with mock.patch('openai.OpenAI', side_effect=Exception('boom')):
             response = self.client.post(reverse('ai_assistant:generate_insight'))
         self.assertEqual(response.status_code, 302)
-        self.assertFalse(AIInsight.objects.filter(user=self.user).exists())
+        insight = AIInsight.objects.get(user=self.user)
+        self.assertEqual(insight.source, 'rules')
+        self.assertEqual(insight.details.get('fallback_reason'), 'ai_error')
 
     def test_generate_insight_with_non_json_content_still_creates_insight(self):
         config = AIConfiguration.objects.create(user=self.user, provider='openai')

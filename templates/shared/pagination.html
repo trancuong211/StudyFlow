@@ -1,0 +1,11 @@
+{% if page_obj.has_other_pages %}
+<nav class="inline-group" aria-label="Phân trang">
+    {% if page_obj.has_previous %}
+    <a class="btn btn--secondary btn--sm" href="{% querystring page=page_obj.previous_page_number %}">Trước</a>
+    {% endif %}
+    <span class="section-meta">Trang {{ page_obj.number }} / {{ page_obj.paginator.num_pages }}</span>
+    {% if page_obj.has_next %}
+    <a class="btn btn--secondary btn--sm" href="{% querystring page=page_obj.next_page_number %}">Sau</a>
+    {% endif %}
+</nav>
+{% endif %}

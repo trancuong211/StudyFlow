@@ -21,6 +21,8 @@ class GoogleCalendarToken(models.Model):
     scopes = models.TextField('Scopes', default='https://www.googleapis.com/auth/calendar')
     calendar_id = models.CharField('Google Calendar ID', max_length=255, default='primary')
     last_synced_at = models.DateTimeField('Lần đồng bộ gần nhất', null=True, blank=True)
+    needs_reauth = models.BooleanField('Cần kết nối lại Google', default=False)
+    last_error = models.CharField('Lỗi đồng bộ gần nhất', max_length=255, blank=True)
     created_at = models.DateTimeField('Ngày tạo', auto_now_add=True)
     updated_at = models.DateTimeField('Ngày cập nhật', auto_now=True)
 

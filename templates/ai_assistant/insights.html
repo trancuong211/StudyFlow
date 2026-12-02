@@ -43,7 +43,16 @@
                             <div class="insight-card__meta">
                                 <span class="badge{% if insight.insight_type == 'DEADLINE_RISK' %} badge--danger{% elif insight.insight_type == 'DAILY_SUMMARY' %} badge--primary{% else %} badge--accent{% endif %}">{{ insight.get_insight_type_display }}</span>
                                 {% if insight.insight_type == 'DEADLINE_RISK' %}
-                                <span class="badge badge--danger">Cần hành động</span>
+                                    {% if insight.risk_level == 'CRITICAL' or insight.risk_level == 'HIGH' %}
+                                    <span class="badge badge--danger">Cần hành động</span>
+                                    {% elif insight.risk_level == 'MEDIUM' %}
+                                    <span class="badge badge--warning">Theo dõi</span>
+                                    {% endif %}
+                                    <span class="badge">{{ insight.risk_level }}</span>
+                                    <span class="badge">{{ insight.source }}</span>
+                                    {% if insight.details.fallback_reason %}
+                                    <span class="badge badge--warning">AI lỗi, dùng phân tích theo quy tắc</span>
+                                    {% endif %}
                                 {% endif %}
                             </div>
                             <h2 class="insight-card__title">{{ insight.title }}</h2>

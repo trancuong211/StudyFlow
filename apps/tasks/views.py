@@ -1,8 +1,10 @@
 from django import forms
+from django.core.paginator import Paginator
 from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.http import JsonResponse
+from django.utils import timezone
 from django.views.decorators.http import require_POST
 import logging
 import unicodedata
@@ -11,6 +13,14 @@ from apps.courses.models import Course
 from apps.scheduler.engine.optimizer import ScheduleOptimizer
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_int(value, max_digits=12):
+    """Chuyển filter số an toàn; chuỗi quá dài hay không phải số trả None."""
+    value = (value or '').strip()
+    if value.isascii() and value.isdigit() and len(value) <= max_digits:
+        return int(value)
+    return None
 
 
 def _auto_schedule(user):
@@ -65,6 +75,20 @@ class TaskForm(forms.ModelForm):
         if not self.is_bound and self.instance and self.instance.course_id:
             self.fields['course_name'].initial = self.instance.course.name
 
+    def clean(self):
+        data = super().clean()
+        deadline = data.get('deadline')
+        if deadline and self.instance.pk:
+            still_kept = self.instance.schedule_blocks.filter(
+                end_time__gt=timezone.now()
+            ).exclude(is_auto_generated=True, is_locked=False)
+            if still_kept.filter(end_time__gt=deadline).exists():
+                raise forms.ValidationError(
+                    'Deadline mới sớm hơn khung học đã chỉnh/khóa. '
+                    'Hãy dời hoặc xóa khung đó trước.'
+                )
+        return data
+
     @staticmethod
     def _normalize(name):
         """Chuẩn hóa tên môn để so khớp không phân biệt hoa/thường (hỗ trợ tiếng Việt)."""
@@ -90,19 +114,28 @@ def task_list(request):
     status_filter = request.GET.get('status')
     priority_filter = request.GET.get('priority')
     course_filter = request.GET.get('course')
+    query = request.GET.get('q', '').strip()[:200]
 
-    tasks = Task.objects.filter(user=request.user)
+    tasks = Task.objects.filter(user=request.user).select_related('course')
 
     # Chỉ áp dụng bộ lọc khi tham số hợp lệ, giá trị sai thì bỏ qua (không lỗi 500)
+    if query:
+        tasks = tasks.filter(title__icontains=query)
     if status_filter in Task.Status.values:
         tasks = tasks.filter(status=status_filter)
-    if priority_filter and priority_filter.isdigit() and int(priority_filter) in Task.Priority.values:
-        tasks = tasks.filter(priority=int(priority_filter))
-    if course_filter and course_filter.isdigit():
-        tasks = tasks.filter(course_id=int(course_filter))
+    priority_value = _parse_int(priority_filter)
+    if priority_value in Task.Priority.values:
+        tasks = tasks.filter(priority=priority_value)
+    course_value = _parse_int(course_filter)
+    if course_value is not None:
+        tasks = tasks.filter(course_id=course_value)
 
+    page_obj = Paginator(tasks, 20).get_page(request.GET.get('page'))
     return render(request, 'tasks/task_list.html', {
-        'tasks': tasks,
+        'tasks': page_obj,
+        'page_obj': page_obj,
+        'courses': Course.objects.filter(user=request.user),
+        'query': query,
         'status_filter': status_filter,
         'priority_filter': priority_filter,
         'course_filter': course_filter,
@@ -130,12 +163,20 @@ def task_create(request):
 @login_required
 def task_update(request, pk):
     task = get_object_or_404(Task, pk=pk, user=request.user)
+    scheduling_fields = ('deadline', 'estimated_duration', 'priority', 'status')
+    old_values = {field: getattr(task, field) for field in scheduling_fields}
     if request.method == 'POST':
         form = TaskForm(request.POST, instance=task, user=request.user)
         if form.is_valid():
             task = form.save(commit=False)
             task.course = form.resolve_course()
             task.save()
+            schedule_changed = any(
+                getattr(task, field) != old_values[field] for field in scheduling_fields
+            )
+            if not schedule_changed:
+                messages.success(request, f'Cập nhật "{task.title}" thành công.')
+                return redirect('tasks:list')
             scheduled, count = _auto_schedule(request.user)
             if scheduled:
                 messages.success(request, f'Cập nhật "{task.title}" thành công và đã xếp lại {count} khung giờ học!')
@@ -165,6 +206,7 @@ def task_toggle_status(request, pk):
         task.status = Task.Status.TODO
         task.completed_at = None
         task.save()
+        _auto_schedule(request.user)
     else:
         task.mark_completed()
     if request.headers.get('x-requested-with') == 'XMLHttpRequest':

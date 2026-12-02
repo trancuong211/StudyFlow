@@ -13,7 +13,13 @@
         <p class="text-muted">Việc chỉnh khung học được thực hiện trong StudyFlow.</p>
 
         {% if token %}
+        {% if token.needs_reauth %}
+        <div class="alert alert--warning" role="status">
+            Quyền truy cập Google Calendar đã bị thu hồi hoặc hết hiệu lực. Hãy bấm "Kết nối lại".
+        </div>
+        {% else %}
         <p class="text-success"><strong>Đã kết nối</strong> · {{ event_count }} sự kiện đã nhập</p>
+        {% endif %}
         <p class="section-meta">Đồng bộ gần nhất: {{ token.last_synced_at|date:'H:i d/m/Y'|default:'Chưa đồng bộ' }}</p>
 
         <div class="page-head__actions">

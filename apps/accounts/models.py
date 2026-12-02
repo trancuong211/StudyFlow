@@ -16,9 +16,6 @@ class User(AbstractUser):
         'Mục tiêu học mỗi ngày (giờ)', default=4, validators=[MinValueValidator(1), MaxValueValidator(12)]
     )
     is_google_connected = models.BooleanField('Đã kết nối Google Calendar', default=False)
-    email_reminders = models.BooleanField('Nhận nhắc việc qua email', default=True)
-    study_start_hour = models.PositiveSmallIntegerField('Giờ bắt đầu học', default=8)
-    study_end_hour = models.PositiveSmallIntegerField('Giờ kết thúc học', default=22)
     study_start_hour = models.PositiveSmallIntegerField('Giờ bắt đầu học', default=8, validators=[MaxValueValidator(22)])
     study_end_hour = models.PositiveSmallIntegerField('Giờ kết thúc học', default=22, validators=[MinValueValidator(1), MaxValueValidator(23)])
     email_reminders = models.BooleanField('Nhắc deadline qua email', default=True)

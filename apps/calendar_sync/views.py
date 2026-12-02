@@ -126,6 +126,8 @@ def oauth2callback(request):
             'client_id': credentials.client_id or os.getenv('GOOGLE_CLIENT_ID', ''),
             'client_secret': credentials.client_secret or os.getenv('GOOGLE_CLIENT_SECRET', ''),
             'scopes': ' '.join(credentials.scopes or SCOPES),
+            'needs_reauth': False,
+            'last_error': '',
         }
     if existing:
         for field, value in defaults.items():

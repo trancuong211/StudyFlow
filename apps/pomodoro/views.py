@@ -1,4 +1,6 @@
 import json
+from datetime import timedelta
+
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth import get_user_model
 from django.db import transaction
@@ -20,6 +22,30 @@ def elapsed(session):
     return min(seconds, session.target_minutes*60)
 
 
+def _expire_stale_session(user):
+    """Đóng phiên bị bỏ quên quá 2 lần thời lượng, không tính là hoàn thành."""
+    session = PomodoroSession.objects.filter(user=user, is_active=True).first()
+    if not session:
+        return None
+    cutoff = session.start_time + timedelta(minutes=session.target_minutes * 2)
+    if timezone.now() < cutoff:
+        return session
+    seconds = elapsed(session)
+    session.elapsed_seconds = seconds
+    session.running_since = None
+    session.is_active = False
+    session.end_time = cutoff
+    session.duration_minutes = seconds // 60
+    session.completed = False
+    session.save(update_fields=[
+        'elapsed_seconds', 'running_since', 'is_active', 'end_time',
+        'duration_minutes', 'completed',
+    ])
+    if session.task_id:
+        refresh_scheduled(session.task)
+    return None
+
+
 def state(session):
     if not session:
         return {'session': None}
@@ -31,6 +57,7 @@ def state(session):
 
 @login_required
 def timer_view(request):
+    _expire_stale_session(request.user)
     tasks = Task.objects.filter(user=request.user).exclude(status='COMPLETED')
     recent = PomodoroSession.objects.filter(user=request.user, is_active=False, end_time__isnull=False)[:10]
     return render(request, 'pomodoro/timer.html', {'tasks': tasks, 'recent_sessions': recent})
@@ -38,7 +65,7 @@ def timer_view(request):
 
 @login_required
 def api_state(request):
-    return JsonResponse(state(PomodoroSession.objects.filter(user=request.user, is_active=True).first()))
+    return JsonResponse(state(_expire_stale_session(request.user)))
 
 
 @login_required
@@ -46,7 +73,7 @@ def api_state(request):
 @transaction.atomic
 def api_start(request):
     get_user_model().objects.select_for_update().get(pk=request.user.pk)
-    existing = PomodoroSession.objects.filter(user=request.user, is_active=True).first()
+    existing = _expire_stale_session(request.user)
     if existing:
         return JsonResponse(state(existing))
     try:
@@ -72,6 +99,7 @@ def api_start(request):
 @transaction.atomic
 def api_control(request, pk, action):
     get_user_model().objects.select_for_update().get(pk=request.user.pk)
+    _expire_stale_session(request.user)
     session = get_object_or_404(PomodoroSession.objects.select_for_update(), user=request.user, pk=pk)
     if action not in ('pause', 'resume', 'finish', 'cancel'):
         return JsonResponse({'message': 'Thao tác không hợp lệ.'}, status=400)

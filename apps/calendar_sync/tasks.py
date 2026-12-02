@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 def sync_connected_calendars():
     count = 0
     for token in GoogleCalendarToken.objects.filter(
-        user__is_active=True
+        user__is_active=True, needs_reauth=False
     ).select_related("user"):
         try:
             sync_calendar(token.user)

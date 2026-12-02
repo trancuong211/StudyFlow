@@ -24,7 +24,8 @@ from apps.calendar_sync.models import (
     GoogleCalendarEvent,
     GoogleCalendarToken,
 )
-from apps.calendar_sync.services import event_time, sync_calendar
+from apps.calendar_sync.services import _mark_reauth, event_time, sync_calendar
+from apps.calendar_sync.tasks import sync_connected_calendars
 from apps.courses.models import Course
 from apps.notifications.models import Notification
 from apps.notifications.tasks import send_due_reminders
@@ -446,7 +447,7 @@ class CompletionTests(TestCase):
             url = reverse("resources:download", args=[item.pk])
             response = self.client.get(url)
             self.assertEqual(response.status_code, 200)
-            response.close()
+            self.assertEqual(b"".join(response.streaming_content), b"%PDF notes")
             self.client.force_login(self.other)
             self.assertEqual(self.client.get(url).status_code, 404)
             self.assertEqual(
@@ -637,4 +638,52 @@ class CompletionTests(TestCase):
             block.delete()
             sync_calendar(self.user)
             self.assertEqual(events.delete.call_count, 1)
+
+    def test_task_list_pagination(self):
+        for i in range(25):
+            Task.objects.create(
+                user=self.user,
+                title=f"Công việc {i}",
+                deadline=NOW + timedelta(days=3),
+            )
+        first = self.client.get("/tasks/")
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.context["page_obj"].paginator.count, 25)
+        self.assertEqual(len(first.context["tasks"]), 20)
+        second = self.client.get("/tasks/?page=2")
+        self.assertEqual(len(second.context["tasks"]), 5)
+
+    def test_stale_pomodoro_expires_without_credit(self):
+        session = PomodoroSession.objects.create(
+            user=self.user,
+            start_time=NOW - timedelta(hours=2),
+            running_since=NOW - timedelta(hours=2),
+            target_minutes=25,
+            duration_minutes=0,
+            completed=False,
+            is_active=True,
+        )
+        self.assertIsNone(self.client.get("/pomodoro/api/state/").json()["session"])
+        session.refresh_from_db()
+        self.assertFalse(session.is_active)
+        self.assertFalse(session.completed)
+
+    def test_google_invalid_grant_marks_reauth_once(self):
+        token = GoogleCalendarToken.objects.create(
+            user=self.user, access_token="fake", refresh_token="fake-refresh"
+        )
+        _mark_reauth(token, "invalid_grant: Token has been revoked")
+        token.refresh_from_db()
+        self.assertTrue(token.needs_reauth)
+        self.assertEqual(
+            Notification.objects.filter(
+                dedup_key=f"google-reauth:{self.user.pk}"
+            ).count(),
+            1,
+        )
+        _mark_reauth(token, "invalid_grant: Token has been revoked")
+        self.assertEqual(Notification.objects.count(), 1)
+        with patch("apps.calendar_sync.tasks.sync_calendar") as sync:
+            sync_connected_calendars()
+            sync.assert_not_called()
         self.assertFalse(CalendarExport.objects.exists())

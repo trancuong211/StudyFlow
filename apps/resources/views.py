@@ -2,6 +2,7 @@ from pathlib import Path
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
 from django.db import transaction
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -18,7 +19,12 @@ def resource_list(request):
     query = request.GET.get("q", "").strip()[:200]
     if query:
         items = items.filter(title__icontains=query)
-    return render(request, "resources/list.html", {"resources": items, "query": query})
+    page_obj = Paginator(items, 20).get_page(request.GET.get("page"))
+    return render(
+        request,
+        "resources/list.html",
+        {"resources": page_obj, "page_obj": page_obj, "query": query},
+    )
 
 
 @login_required

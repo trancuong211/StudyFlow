@@ -13,20 +13,20 @@ def _active_user(user_id):
 
 
 @shared_task
-def generate_deadline_insight(user_id):
+def generate_deadline_insight(user_id, force=False):
     user = _active_user(user_id)
     if user is None:
         return None
-    insight = AIServiceBridge.analyze_schedule_and_deadlines(user)
+    insight = AIServiceBridge.analyze_schedule_and_deadlines(user, force=force)
     return insight.pk if insight else None
 
 
 @shared_task
-def generate_daily_summary(user_id):
+def generate_daily_summary(user_id, force=False):
     user = _active_user(user_id)
     if user is None:
         return None
-    insight = AIServiceBridge.daily_summary(user)
+    insight = AIServiceBridge.daily_summary(user, force=force)
     return insight.pk if insight else None
 
 
