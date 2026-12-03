@@ -2,13 +2,31 @@
   "name": "studyflow-assets",
   "private": true,
   "scripts": {
-    "build": "tailwindcss -i static/css/tailwind-input.css -o static/css/tailwind.css --minify && node scripts/build-assets.cjs"
+    "build": "tailwindcss -i src/tailwind-input.css -o static/css/tailwind.css --minify && node scripts/build-assets.cjs"
   },
   "devDependencies": {
-    "tailwindcss": "4.3.0",
-    "@tailwindcss/cli": "4.3.0",
-    "fullcalendar": "6.1.21",
     "@fullcalendar/luxon3": "6.1.21",
-    "luxon": "3.7.2"
-  }
+    "@tailwindcss/cli": "^4.3.0",
+    "fullcalendar": "6.1.21",
+    "luxon": "3.7.2",
+    "tailwindcss": "^4.3.0"
+  },
+  "version": "1.0.0",
+  "description": "Ứng dụng web lập kế hoạch học tập cá nhân: quản lý môn học, deadline, lịch bận, khung giờ học, Pomodoro, tài liệu và trợ lý AI. Thuật toán lập lịch là trọng tâm; AI chỉ diễn giải dữ liệu và đề xuất hành động, không thay đổi kết quả xếp lịch.",
+  "main": "tailwind.config.js",
+  "dependencies": {
+    "preact": "^10.12.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/trancuong211/StudyFlow.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/trancuong211/StudyFlow/issues"
+  },
+  "homepage": "https://github.com/trancuong211/StudyFlow#readme"
 }
