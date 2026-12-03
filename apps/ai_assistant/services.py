@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import time as _time
 from collections import defaultdict
 from datetime import datetime, time, timedelta
 
@@ -140,6 +141,9 @@ def _risk_snapshot(user, tasks, now):
 class AIServiceBridge:
     CACHE_WINDOW = timedelta(minutes=5)
 
+    # Mã HTTP được coi là lỗi tạm thời, đáng thử lại.
+    TRANSIENT_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
+
     # ── Cache ──
     @staticmethod
     def _fingerprint(payload):
@@ -278,10 +282,7 @@ class AIServiceBridge:
         snapshot = _risk_snapshot(user, task_objects, now)
         prompt = cls._build_prompt(tasks, now, snapshot)
         try:
-            if config.provider == AIConfiguration.Provider.ANTHROPIC:
-                content = cls._call_anthropic(api_key, config, prompt)
-            else:
-                content = cls._call_openai(api_key, config, prompt)
+            content = cls._call_provider(config, api_key, prompt)
         except Exception:
             logger.warning(
                 'Gọi AI bằng key của user_id=%s thất bại, dùng phân tích dự phòng.',
@@ -323,10 +324,7 @@ class AIServiceBridge:
 
         prompt = cls._build_summary_prompt(tasks, now)
         try:
-            if config.provider == AIConfiguration.Provider.ANTHROPIC:
-                content = cls._call_anthropic(api_key, config, prompt)
-            else:
-                content = cls._call_openai(api_key, config, prompt)
+            content = cls._call_provider(config, api_key, prompt)
         except Exception:
             logger.warning(
                 'Gọi AI tóm tắt bằng key của user_id=%s thất bại, dùng tóm tắt dự phòng.',
@@ -489,6 +487,43 @@ class AIServiceBridge:
             f'Thời điểm hiện tại: {now.isoformat()}\n'
             f'Các task hôm nay:\n{cls._format_tasks(tasks)}'
         )
+
+    # ── Retry có giới hạn thời gian ──
+    @classmethod
+    def _is_transient(cls, exc):
+        """Lỗi tạm thời (quá tải, rate limit, timeout, mất kết nối) mới đáng thử lại."""
+        status = getattr(exc, 'status_code', None)
+        if status is not None:
+            return status in cls.TRANSIENT_STATUS
+        # APIConnectionError / APITimeoutError của openai & anthropic không có status_code
+        return exc.__class__.__name__ in {'APIConnectionError', 'APITimeoutError'}
+
+    @classmethod
+    def _call_provider(cls, config, api_key, prompt):
+        """Gọi AI, retry lỗi tạm thời nhưng không vượt ngân sách thời gian."""
+        max_attempts = getattr(settings, 'AI_MAX_ATTEMPTS', 3)
+        budget = getattr(settings, 'AI_TOTAL_BUDGET', 22)  # giây, phải < timeout Gunicorn
+        started = _time.monotonic()
+
+        for attempt in range(1, max_attempts + 1):
+            try:
+                if config.provider == AIConfiguration.Provider.ANTHROPIC:
+                    return cls._call_anthropic(api_key, config, prompt)
+                return cls._call_openai(api_key, config, prompt)
+            except Exception as exc:
+                if not cls._is_transient(exc) or attempt == max_attempts:
+                    raise
+                delay = 2 ** (attempt - 1)  # 1s, 2s
+                elapsed = _time.monotonic() - started
+                if elapsed + delay + settings.AI_REQUEST_TIMEOUT > budget:
+                    raise  # không còn đủ thời gian cho lần thử tiếp theo
+                logger.info(
+                    'AI lỗi tạm thời (%s), thử lại lần %s sau %ss.',
+                    getattr(exc, 'status_code', exc.__class__.__name__),
+                    attempt + 1,
+                    delay,
+                )
+                _time.sleep(delay)
 
     @staticmethod
     def _call_openai(api_key, config, prompt):
