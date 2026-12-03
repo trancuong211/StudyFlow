@@ -1,3 +1,4 @@
+import logging
 import os
 from django.core.exceptions import ValidationError
 from django.shortcuts import redirect
@@ -10,6 +11,8 @@ from django.views.decorators.http import require_POST
 from datetime import timezone as dt_timezone
 from .services import sync_calendar
 from .models import GoogleCalendarEvent, CalendarExport
+
+logger = logging.getLogger(__name__)
 
 SCOPES = ['https://www.googleapis.com/auth/calendar']
 DEFAULT_REDIRECT_URI = 'http://localhost:8000/calendar/oauth2callback/'
@@ -66,6 +69,7 @@ def connect_google(request):
         return redirect('scheduler:calendar')
 
     request.session['google_oauth_state'] = state
+    request.session['google_oauth_code_verifier'] = flow.code_verifier
     return redirect(authorization_url)
 
 
@@ -84,6 +88,7 @@ def oauth2callback(request):
     code = request.GET.get('code')
     state = request.GET.get('state')
     session_state = request.session.pop('google_oauth_state', None)
+    code_verifier = request.session.pop('google_oauth_code_verifier', None)
 
     if not code:
         messages.error(request, 'Không thể kết nối tài khoản Google: Mã ủy quyền bị thiếu.')
@@ -101,11 +106,17 @@ def oauth2callback(request):
         return redirect('dashboard:index')
 
     try:
-        flow = Flow.from_client_config(client_config=client_config, scopes=SCOPES, state=state)
+        flow = Flow.from_client_config(
+            client_config=client_config,
+            scopes=SCOPES,
+            state=state,
+            code_verifier=code_verifier,
+        )
         flow.redirect_uri = _redirect_uri()
         flow.fetch_token(code=code, timeout=10)
         credentials = flow.credentials
     except Exception:
+        logger.exception('Google OAuth token exchange failed for user %s', request.user.pk)
         messages.error(request, 'Không thể kết nối tài khoản Google. Kiểm tra cấu hình OAuth và thử lại.')
         return redirect('dashboard:index')
 
