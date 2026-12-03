@@ -6,6 +6,15 @@ from django.core.cache import cache
 from django.http import HttpResponse
 
 
+def _client_ip(request):
+    """Lấy IP thật khi request đến từ proxy đáng tin cậy, nếu không dùng REMOTE_ADDR."""
+    if settings.TRUST_X_FORWARDED_FOR:
+        forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    return request.META.get("REMOTE_ADDR", "")
+
+
 class AuthenticationRateLimitMiddleware:
     """Shared Redis fixed-window limits; disabled by default in local development."""
 
@@ -21,11 +30,12 @@ class AuthenticationRateLimitMiddleware:
         rule = limits.get(request.path)
         if settings.AUTH_RATE_LIMIT_ENABLED and request.method == "POST" and rule:
             limit, window = rule
-            identity = (
-                request.META.get("REMOTE_ADDR", "")
-                + ":"
-                + request.POST.get("username", "").casefold()
-            )
+            account = (
+                request.POST.get("username")
+                or request.POST.get("email")
+                or ""
+            ).casefold()
+            identity = _client_ip(request) + ":" + account
             digest = hashlib.sha256(identity.encode()).hexdigest()
             key = f"auth-limit:{request.path}:{int(time.time() // window)}:{digest}"
             try:

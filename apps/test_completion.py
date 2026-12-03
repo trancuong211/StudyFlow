@@ -11,7 +11,6 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
-from django.utils import timezone
 
 from ai_service.api.schemas import TaskInputSchema
 from ai_service.services.analyzer import AIAnalyzer
@@ -25,7 +24,8 @@ from apps.calendar_sync.models import (
     GoogleCalendarEvent,
     GoogleCalendarToken,
 )
-from apps.calendar_sync.services import event_time, sync_calendar
+from apps.calendar_sync.services import _mark_reauth, event_time, sync_calendar
+from apps.calendar_sync.tasks import sync_connected_calendars
 from apps.courses.models import Course
 from apps.notifications.models import Notification
 from apps.notifications.tasks import send_due_reminders
@@ -35,7 +35,7 @@ from apps.resources.models import StudyResource
 from apps.scheduler.availability import recurring_intervals
 from apps.scheduler.engine.optimizer import ScheduleOptimizer
 from apps.scheduler.models import BusyPeriod, ScheduleBlock
-from apps.scheduler.progress import refresh_scheduled, remaining_minutes
+from apps.scheduler.progress import remaining_minutes
 from apps.tasks.models import Task
 
 NOW = datetime(2026, 1, 2, 0, tzinfo=utc.utc)  # 07:00 Vietnam
@@ -125,7 +125,7 @@ class CompletionTests(TestCase):
         self.assertFalse(task.is_scheduled)
 
     def test_crossing_boundary_busy_and_google_ignored_transparent(self):
-        task = self.task(estimated_duration=60)
+        self.task(estimated_duration=60)
         BusyPeriod.objects.create(
             user=self.user,
             title="Ca làm",
@@ -201,12 +201,11 @@ class CompletionTests(TestCase):
         self.user.save()
         self.block(minutes=120, is_locked=True)
         self.assertContains(self.client.get("/scheduler/"), "vượt mục tiêu")
-        with patch("apps.ai_assistant.services.requests.post", side_effect=OSError()):
-            insight = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
+        insight = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
         self.assertEqual(insight.risk_level, "HIGH")
 
     def test_same_deadline_prefers_high_priority(self):
-        low = self.task(estimated_duration=60, priority=1)
+        self.task(estimated_duration=60, priority=1)
         high = self.task(estimated_duration=60, priority=3)
         self.user.daily_study_goal_hours = 1
         self.user.save()
@@ -450,7 +449,7 @@ class CompletionTests(TestCase):
             # Consume through Django's test-client iterator so it closes the file
             # with close_old_connections temporarily disconnected. Calling
             # response.close() directly closes PostgreSQL's TestCase transaction.
-            self.assertEqual(b''.join(response.streaming_content), b'%PDF notes')
+            self.assertEqual(b"".join(response.streaming_content), b"%PDF notes")
             self.client.force_login(self.other)
             self.assertEqual(self.client.get(url).status_code, 404)
             self.assertEqual(
@@ -540,10 +539,9 @@ class CompletionTests(TestCase):
 
     def test_ai_fallback_cached_and_summary(self):
         self.task()
-        with patch("apps.ai_assistant.services.requests.post", side_effect=OSError()):
-            first = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
-            second = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
-            summary = AIServiceBridge.daily_summary(self.user)
+        first = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
+        second = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
+        summary = AIServiceBridge.daily_summary(self.user)
         self.assertEqual(first.pk, second.pk)
         self.assertEqual(first.source, "rules")
         self.assertEqual(summary.insight_type, "DAILY_SUMMARY")
@@ -641,4 +639,52 @@ class CompletionTests(TestCase):
             block.delete()
             sync_calendar(self.user)
             self.assertEqual(events.delete.call_count, 1)
+
+    def test_task_list_pagination(self):
+        for i in range(25):
+            Task.objects.create(
+                user=self.user,
+                title=f"Công việc {i}",
+                deadline=NOW + timedelta(days=3),
+            )
+        first = self.client.get("/tasks/")
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.context["page_obj"].paginator.count, 25)
+        self.assertEqual(len(first.context["tasks"]), 20)
+        second = self.client.get("/tasks/?page=2")
+        self.assertEqual(len(second.context["tasks"]), 5)
+
+    def test_stale_pomodoro_expires_without_credit(self):
+        session = PomodoroSession.objects.create(
+            user=self.user,
+            start_time=NOW - timedelta(hours=2),
+            running_since=NOW - timedelta(hours=2),
+            target_minutes=25,
+            duration_minutes=0,
+            completed=False,
+            is_active=True,
+        )
+        self.assertIsNone(self.client.get("/pomodoro/api/state/").json()["session"])
+        session.refresh_from_db()
+        self.assertFalse(session.is_active)
+        self.assertFalse(session.completed)
+
+    def test_google_invalid_grant_marks_reauth_once(self):
+        token = GoogleCalendarToken.objects.create(
+            user=self.user, access_token="fake", refresh_token="fake-refresh"
+        )
+        _mark_reauth(token, "invalid_grant: Token has been revoked")
+        token.refresh_from_db()
+        self.assertTrue(token.needs_reauth)
+        self.assertEqual(
+            Notification.objects.filter(
+                dedup_key=f"google-reauth:{self.user.pk}"
+            ).count(),
+            1,
+        )
+        _mark_reauth(token, "invalid_grant: Token has been revoked")
+        self.assertEqual(Notification.objects.count(), 1)
+        with patch("apps.calendar_sync.tasks.sync_calendar") as sync:
+            sync_connected_calendars()
+            sync.assert_not_called()
         self.assertFalse(CalendarExport.objects.exists())

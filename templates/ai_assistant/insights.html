@@ -1,44 +1,196 @@
-{% extends 'base.html' %}{% load static %}{% block title %}Phân tích & gợi ý – StudyFlow{% endblock %}
-{% block content %}<div class="space-y-5">
-<div class="flex flex-wrap justify-between items-center gap-4"><div><h1 class="text-2xl font-bold">Phân tích & gợi ý học tập</h1><p class="text-slate-600 mt-1">Rủi ro dựa trên deadline, tiến độ và thời gian còn trống.</p></div><div class="flex flex-wrap gap-3">
-<form method="post" action="{% url 'ai_assistant:generate_insight' %}" data-loading-form>{% csrf_token %}<button class="sf-button">Phân tích deadline</button></form><form method="post" action="{% url 'ai_assistant:daily_summary' %}" data-loading-form>{% csrf_token %}<button class="sf-secondary">Tóm tắt hôm nay</button></form></div></div>
-<section class="sf-card space-y-2"><h2 class="text-lg font-semibold">Thói quen trong 30 ngày</h2><p class="text-slate-700">{{ habits.advice }}</p><p class="text-sm text-slate-600">{{ habits.sessions_count }} phiên tập trung · {{ habits.focus_minutes }} phút. Đây là tần suất học quan sát được, chưa phải phép đo hiệu quả học.</p></section>
-<section class="space-y-4" aria-labelledby="task-risk-heading">
-    <div><h2 id="task-risk-heading" class="text-lg font-semibold">Rủi ro từng công việc & gợi ý giờ học</h2>
-    <p class="text-sm text-slate-600 mt-1">Điểm 0–100 thể hiện mức cần ưu tiên, không phải xác suất trễ hạn. Gợi ý có hiệu lực 15 phút và chỉ đổi lịch khi bạn chọn áp dụng.</p>
-    <details class="mt-2 text-sm text-slate-600"><summary class="cursor-pointer min-h-11 py-2">Cách tính điểm rủi ro</summary>
-    <p>Quá hạn: 100. Thiếu sức chứa: 86–99. Thiếu lịch trong 48 giờ: 71–85. Ngày quá tải: tối thiểu 70. Thiếu lịch ngoài 48 giờ: 41–59. Đủ lịch hợp lệ: 0. Điều kiện cao nhất quyết định điểm.</p>
-    <a href="{% static 'diagrams/task5-risk-flow.svg' %}" class="inline-flex items-center min-h-11 underline text-brand-700" target="_blank" rel="noopener">Xem lưu đồ tính điểm</a></details></div>
-    {% for risk in risk_cards %}
-    <article id="task-risk-{{ risk.task_id }}" class="sf-card space-y-3" data-task-risk="{{ risk.task_id }}">
-        <div class="flex flex-wrap items-center justify-between gap-3"><h3 class="font-semibold">{{ risk.title }}</h3>{% include 'ai_assistant/risk_badge.html' %}</div>
-        <ul class="list-disc pl-5 text-sm text-slate-700">{% for reason in risk.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
-        {% if risk.proposal %}
-        <div class="border-t border-slate-100 pt-4 space-y-3">
-            <p class="text-sm font-medium text-slate-900">{% if risk.proposal.kind == 'move' %}Đề xuất dời khung học{% else %}Đề xuất bổ sung khung học{% endif %}</p>
-            {% if risk.proposal.original_start %}<p class="text-sm text-slate-600">Lịch cũ: {{ risk.proposal.original_start|date:'H:i d/m/Y' }} – {{ risk.proposal.original_end|date:'H:i d/m/Y' }}</p>{% endif %}
-            <p class="text-sm text-slate-700">Từ <span class="font-medium">{{ risk.proposal.start|date:'H:i d/m/Y' }}</span> đến <span class="font-medium">{{ risk.proposal.end|date:'H:i d/m/Y' }}</span> · {{ risk.proposal.minutes }} phút</p>
-            <p class="text-sm text-slate-600">{{ risk.proposal.reason }}{% if risk.proposal.partial %} Đây là một phần thời lượng thiếu; áp dụng xong để xem gợi ý tiếp theo.{% endif %}</p>
-            <div class="flex flex-wrap items-center gap-3">
-                <form method="post" action="{% url 'ai_assistant:apply_suggestion' %}" data-loading-form>{% csrf_token %}
-                    <input type="hidden" name="token" value="{{ risk.proposal.token }}">
-                    <button type="submit" class="sf-button">Áp dụng {% if risk.proposal.kind == 'move' %}dời lịch{% else %}khung học{% endif %}</button>
-                </form>
-                <a class="sf-secondary" href="{% url 'scheduler:calendar' %}">Mở calendar</a>
-            </div>
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}Trợ Lý AI Phân Tích Lịch – StudyFlow{% endblock %}
+
+{% block content %}
+<div class="page-stack">
+    <div class="page-head page-head--row">
+        <div>
+            <p class="page-head__eyebrow">Trợ lý thông minh</p>
+            <h1>AI Phân tích lịch & deadline</h1>
+            <p class="page-head__sub">Phát hiện xung đột thời gian, dự báo nguy cơ trễ hạn, đề xuất tối ưu.</p>
         </div>
-        {% else %}
-        <p class="text-sm text-slate-600">{% if risk.risk_level == 'LOW' %}Chưa cần bổ sung lịch.{% elif risk.risk_level == 'CRITICAL' %}Đã quá hạn: hãy xem lại phạm vi và thống nhất deadline mới.{% else %}Không tìm được khung phù hợp để tự động đề xuất. Hãy chỉnh giờ học, lịch bận hoặc khung thủ công/đã khóa trên calendar.{% endif %}</p>
-        <a class="sf-secondary" href="{% url 'scheduler:calendar' %}">Mở calendar</a>
+        <div class="page-head__actions">
+            <a href="{% url 'ai_assistant:settings' %}" class="btn btn--secondary btn--sm">
+                <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
+                Cài đặt AI
+            </a>
+            <form method="post" action="{% url 'ai_assistant:generate_insight' %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn--primary btn--sm">
+                    <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
+                    Chạy phân tích mới
+                </button>
+            </form>
+            <form method="post" action="{% url 'ai_assistant:daily_summary' %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn--secondary btn--sm">Tóm tắt hôm nay</button>
+            </form>
+        </div>
+    </div>
+
+    <section class="card card--pad-lg space-y-2" aria-labelledby="habit-heading">
+        <h2 id="habit-heading" class="text-lg font-semibold">Thói quen trong 30 ngày</h2>
+        <p>{{ habits.advice }}</p>
+        <p class="text-muted">{{ habits.sessions_count }} phiên tập trung · {{ habits.focus_minutes }} phút học</p>
+    </section>
+
+    <section class="space-y-4" aria-labelledby="task-risk-heading">
+        <div>
+            <h2 id="task-risk-heading" class="text-lg font-semibold">Rủi ro từng công việc &amp; gợi ý giờ học</h2>
+            <p class="text-sm text-muted">Điểm 0–100 thể hiện mức ưu tiên. Gợi ý có hiệu lực trong 15 phút và chỉ thay đổi lịch khi bạn áp dụng.</p>
+            <details class="text-sm text-muted">
+                <summary class="cursor-pointer py-2">Cách tính điểm rủi ro</summary>
+                <p>Quá hạn: 100. Thiếu thời gian trống trước hạn: 86–99. Thiếu lịch trong 48 giờ: 71–85. Ngày quá tải: ít nhất 70. Thiếu lịch ngoài 48 giờ: 41–59. Đủ lịch hợp lệ: 0. Hệ thống lấy điểm cao nhất trong các điều kiện áp dụng.</p>
+                <a href="{% static 'diagrams/task5-risk-flow.svg' %}" class="inline-block py-2 underline" target="_blank" rel="noopener">Xem lưu đồ tính điểm</a>
+            </details>
+        </div>
+        {% for risk in risk_cards %}
+        <article id="task-risk-{{ risk.task_id }}" class="card card--pad-lg space-y-3" data-task-risk="{{ risk.task_id }}">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <h3 class="font-semibold">{{ risk.title }}</h3>
+                {% include 'ai_assistant/risk_badge.html' %}
+            </div>
+            <ul class="list-disc pl-5 text-sm text-muted">
+                {% for reason in risk.reasons %}<li>{{ reason }}</li>{% endfor %}
+            </ul>
+            {% if risk.proposal %}
+            <div class="space-y-3 border-t border-slate-200 pt-4 text-sm">
+                <p class="font-medium">{% if risk.proposal.kind == 'move' %}Đề xuất dời khung học{% else %}Đề xuất bổ sung khung học{% endif %}</p>
+                {% if risk.proposal.original_start %}
+                <p>Lịch cũ: {{ risk.proposal.original_start|date:'H:i d/m/Y' }} – {{ risk.proposal.original_end|date:'H:i d/m/Y' }}</p>
+                {% endif %}
+                <p>Từ <strong>{{ risk.proposal.start|date:'H:i d/m/Y' }}</strong> đến <strong>{{ risk.proposal.end|date:'H:i d/m/Y' }}</strong> · {{ risk.proposal.minutes }} phút</p>
+                <p class="text-muted">{{ risk.proposal.reason }}{% if risk.proposal.partial %} Áp dụng để xếp một phần thời lượng còn thiếu và xem gợi ý tiếp theo.{% endif %}</p>
+                <div class="flex flex-wrap items-center gap-3">
+                    <form method="post" action="{% url 'ai_assistant:apply_suggestion' %}" data-loading-form>
+                        {% csrf_token %}
+                        <input type="hidden" name="token" value="{{ risk.proposal.token }}">
+                        <button type="submit" class="btn btn--primary btn--sm">Áp dụng {% if risk.proposal.kind == 'move' %}dời lịch{% else %}khung học{% endif %}</button>
+                    </form>
+                    <a class="btn btn--secondary btn--sm" href="{% url 'scheduler:calendar' %}">Mở calendar</a>
+                </div>
+            </div>
+            {% else %}
+            <p class="text-sm text-muted">
+                {% if risk.risk_level == 'LOW' %}Chưa cần bổ sung lịch.
+                {% elif risk.risk_level == 'CRITICAL' %}Công việc đã quá hạn. Hãy xem lại phạm vi và thống nhất deadline mới.
+                {% else %}Chưa có khung phù hợp. Hãy xem lại giờ học, lịch bận hoặc các khung đã khóa trên calendar.{% endif %}
+            </p>
+            <a class="btn btn--secondary btn--sm" href="{% url 'scheduler:calendar' %}">Mở calendar</a>
+            {% endif %}
+        </article>
+        {% empty %}
+        <p class="card card--pad-lg text-muted">Chưa có công việc cần phân tích.</p>
+        {% endfor %}
+        {% if extra_risks %}
+        <p class="text-sm text-muted">Đang hiển thị 20 công việc ưu tiên cao nhất. Xem {{ extra_risks }} công việc còn lại ở <a class="underline" href="{% url 'tasks:list' %}">danh sách công việc</a>.</p>
         {% endif %}
-    </article>
-    {% empty %}<p class="sf-card">Chưa có công việc đang làm để phân tích. Thêm công việc có deadline trước.</p>{% endfor %}
-    {% if extra_risks %}<p class="text-sm text-slate-600">Đang hiển thị 20 công việc ưu tiên cao nhất. Còn {{ extra_risks }} công việc; xem điểm của từng việc ở danh sách công việc.</p>{% endif %}
-</section>
-{% for insight in insights %}<article class="sf-card space-y-4"><div class="flex flex-wrap justify-between gap-3"><div><p class="text-sm text-slate-600">{{ insight.get_insight_type_display }} · {{ insight.created_at|date:'H:i d/m/Y' }}</p><h2 class="text-xl font-semibold mt-1">{{ insight.title }}</h2></div><div class="text-sm text-right"><p class="font-semibold {% if insight.risk_level == 'CRITICAL' or insight.risk_level == 'HIGH' %}text-red-700{% elif insight.risk_level == 'MEDIUM' %}text-amber-800{% else %}text-emerald-700{% endif %}">{% if insight.insight_type == 'DEADLINE_RISK' %}Rủi ro: {{ insight.risk_level }}{% endif %}</p><p class="text-slate-600">{% if insight.source == 'openai' %}AI hỗ trợ diễn giải{% else %}Phân tích theo dữ liệu & quy tắc{% endif %}</p></div></div>
-<p class="whitespace-pre-line text-slate-700">{{ insight.content }}</p>
-{% if insight.details.priorities %}<ul class="list-disc pl-5 text-slate-700">{% for title in insight.details.priorities %}<li>{{ title }}</li>{% endfor %}</ul>{% endif %}
-<div class="p-4 rounded-xl bg-brand-50 text-brand-900 text-sm">{{ insight.actionable_advice }}</div>
-<form method="post" action="{% url 'ai_assistant:dismiss' insight.pk %}">{% csrf_token %}<button class="sf-secondary">Ẩn bản phân tích</button></form>
-</article>{% empty %}<div class="sf-card">Chưa có phân tích. Thêm công việc, lịch bận rồi chọn “Phân tích deadline” hoặc “Tóm tắt hôm nay”.</div>{% endfor %}
-</div>{% endblock %}
+    </section>
+
+    <div class="insight-list">
+        {% for insight in insights %}
+        <article class="card insight-card">
+            <div class="insight-card__stripe{% if insight.insight_type == 'DEADLINE_RISK' %} insight-card__stripe--danger{% elif insight.insight_type == 'DAILY_SUMMARY' %}{% else %} insight-card__stripe--accent{% endif %}"></div>
+            <div class="insight-card__body">
+                <div class="insight-card__head">
+                    <div class="insight-card__lead">
+                        <div class="insight-card__icon{% if insight.insight_type == 'DEADLINE_RISK' %} insight-card__icon--danger{% elif insight.insight_type == 'DAILY_SUMMARY' %}{% else %} insight-card__icon--accent{% endif %}">
+                            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                {% if insight.insight_type == 'DEADLINE_RISK' %}<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                                {% elif insight.insight_type == 'DAILY_SUMMARY' %}<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+                                {% else %}<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path>{% endif %}
+                            </svg>
+                        </div>
+                        <div>
+                            <div class="insight-card__meta">
+                                <span class="badge{% if insight.insight_type == 'DEADLINE_RISK' %} badge--danger{% elif insight.insight_type == 'DAILY_SUMMARY' %} badge--primary{% else %} badge--accent{% endif %}">{{ insight.get_insight_type_display }}</span>
+                                {% if insight.insight_type == 'DEADLINE_RISK' %}
+                                    {% if insight.risk_level == 'CRITICAL' or insight.risk_level == 'HIGH' %}
+                                    <span class="badge badge--danger">Cần hành động</span>
+                                    {% elif insight.risk_level == 'MEDIUM' %}
+                                    <span class="badge badge--warning">Theo dõi</span>
+                                    {% endif %}
+                                    <span class="badge">{{ insight.risk_level }}</span>
+                                    <span class="badge">{{ insight.source }}</span>
+                                {% endif %}
+                                {% if insight.details.fallback_reason %}
+                                <span class="badge badge--warning">AI lỗi, dùng phân tích theo quy tắc</span>
+                                {% endif %}
+                            </div>
+                            <h2 class="insight-card__title">{{ insight.title }}</h2>
+                        </div>
+                    </div>
+                    <span class="insight-card__date">{{ insight.created_at|date:"H:i - d/m/Y" }}</span>
+                </div>
+
+                <p class="insight-card__content">{{ insight.content }}</p>
+
+                {% if insight.details.priorities %}
+                <ul class="list-disc pl-5 text-sm">
+                    {% for title in insight.details.priorities %}<li>{{ title }}</li>{% endfor %}
+                </ul>
+                {% endif %}
+
+                {% if insight.actionable_advice %}
+                <div class="insight-card__advice">
+                    <svg fill="currentColor" viewBox="0 0 20 20" aria-hidden="true"><path d="M11 3a1 1 0 10-2 0v1a1 1 0 102 0V3zM15.657 5.757a1 1 0 00-1.414-1.414l-.707.707a1 1 0 001.414 1.414l.707-.707zM18 10a1 1 0 01-1 1h-1a1 1 0 110-2h1a1 1 0 011 1zM5.05 6.464A1 1 0 106.464 5.05l-.707-.707a1 1 0 00-1.414 1.414l.707.707zM4 10a1 1 0 01-1 1H2a1 1 0 110-2h1a1 1 0 011 1z"></path><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm0-2a6 6 0 100-12 6 6 0 000 12z" clip-rule="evenodd"></path></svg>
+                    <span><strong>Đề xuất hành động:</strong> {{ insight.actionable_advice }}</span>
+                </div>
+                {% endif %}
+                <form method="post" action="{% url 'ai_assistant:dismiss' insight.pk %}">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn--secondary btn--sm">Ẩn bản phân tích</button>
+                </form>
+            </div>
+        </article>
+        {% empty %}
+        <div class="card card--pad-lg empty">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.734-.988-2.386l-.548-.547z"></path></svg>
+            <p class="empty__title">Chưa có bản phân tích nào</p>
+            <p class="empty__text">Bấm "Chạy phân tích mới" để AI kiểm tra mật độ lịch và deadline của bạn.</p>
+            <form method="post" action="{% url 'ai_assistant:generate_insight' %}" class="empty__action">
+                {% csrf_token %}
+                <button type="submit" class="btn btn--primary btn--sm">
+                    <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
+                    Chạy phân tích mới
+                </button>
+            </form>
+        </div>
+        {% endfor %}
+    </div>
+
+    {% if pending %}
+    <div class="card card--pad-lg" id="ai-pending" role="status" aria-live="polite">
+        <p class="empty__title">AI đang phân tích…</p>
+        <p class="empty__text">Kết quả sẽ tự cập nhật khi hoàn tất, bạn không cần tải lại trang.</p>
+    </div>
+    <script>
+    (function () {
+        var statusUrl = "{% url 'ai_assistant:analysis_status' %}";
+        var tries = 0;
+        function poll() {
+            fetch(statusUrl, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+                .then(function (response) { return response.json(); })
+                .then(function (data) {
+                    if (data.status === 'pending' && tries < 60) {
+                        tries += 1;
+                        setTimeout(poll, 2000);
+                    } else {
+                        window.location = "{% url 'ai_assistant:insights' %}";
+                    }
+                })
+                .catch(function () {
+                    if (tries < 60) {
+                        tries += 1;
+                        setTimeout(poll, 3000);
+                    }
+                });
+        }
+        setTimeout(poll, 1500);
+    })();
+    </script>
+    {% endif %}
+</div>
+{% endblock %}

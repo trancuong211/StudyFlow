@@ -170,19 +170,25 @@ LOGOUT_REDIRECT_URL = 'accounts:login'
 # Celery Configuration
 CELERY_BROKER_URL = os.getenv('CELERY_BROKER_URL', 'redis://localhost:6379/0')
 CELERY_RESULT_BACKEND = os.getenv('CELERY_RESULT_BACKEND', 'redis://localhost:6379/0')
+CACHE_URL = os.getenv('CACHE_URL', CELERY_BROKER_URL)
 CACHES = {'default': {
     'BACKEND': 'django.core.cache.backends.locmem.LocMemCache' if DEBUG else 'django.core.cache.backends.redis.RedisCache',
-    'LOCATION': 'studyflow-dev' if DEBUG else CELERY_BROKER_URL,
+    'LOCATION': 'studyflow-dev' if DEBUG else CACHE_URL,
 }}
+TRUST_X_FORWARDED_FOR = os.getenv(
+    'TRUST_X_FORWARDED_FOR', 'True' if os.getenv('RENDER') else 'False'
+).lower() == 'true'
 AUTH_RATE_LIMIT_ENABLED = os.getenv('AUTH_RATE_LIMIT_ENABLED', str(not DEBUG)).lower() == 'true'
 CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = TIME_ZONE
+TESTING = 'test' in sys.argv
+CELERY_TASK_ALWAYS_EAGER = TESTING
+CELERY_TASK_EAGER_PROPAGATES = True
 
-# AI Service Settings
-AI_SERVICE_URL = os.getenv('AI_SERVICE_URL', '') or 'http://' + os.getenv('AI_SERVICE_HOSTPORT', 'localhost:8001')
-AI_SERVICE_TOKEN = os.getenv('AI_SERVICE_TOKEN', '')
+# AI Settings
+AI_REQUEST_TIMEOUT = float(os.getenv('AI_REQUEST_TIMEOUT', '15'))
 
 # HTTPS settings for trusted deployment proxies and secure cookies.
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
@@ -216,6 +222,7 @@ CELERY_BEAT_SCHEDULE = {
     'deadline-and-study-reminders': {'task': 'apps.notifications.tasks.send_due_reminders', 'schedule': 300.0},
     'daily-briefings': {'task': 'apps.notifications.tasks.daily_briefings', 'schedule': crontab(minute='*/15')},
     'google-calendar-sync': {'task': 'apps.calendar_sync.tasks.sync_connected_calendars', 'schedule': 900.0},
+    'prune-ai-insights': {'task': 'apps.ai_assistant.tasks.prune_ai_insights', 'schedule': crontab(hour=3, minute=0)},
 }
 
 LOGGING = {

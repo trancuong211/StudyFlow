@@ -17,6 +17,8 @@ from django.test import override_settings
 from django.utils import timezone
 from playwright.sync_api import expect, sync_playwright
 
+from apps.ai_assistant.models import AIConfiguration
+from apps.ai_assistant.services import AIServiceBridge
 from apps.courses.models import Course
 from apps.calendar_sync.models import GoogleCalendarEvent
 from apps.notifications.models import Notification
@@ -45,12 +47,13 @@ class BrowserChecks(StaticLiveServerTestCase):
         config = override_settings(MEDIA_ROOT=self.media.name)
         config.enable()
         self.addCleanup(config.disable)
-        provider = patch("apps.ai_assistant.services.requests.post", side_effect=OSError)
-        provider.start()
-        self.addCleanup(provider.stop)
         self.user = get_user_model().objects.create_user(
             "browser-review", email="browser@example.test", password="BrowserStudy2026!"
         )
+        if self._testMethodName == "test_create_schedule_timer_resources_and_reminders":
+            ai_config = AIConfiguration.objects.create(user=self.user, provider="openai")
+            ai_config.set_api_key("test-key")
+            ai_config.save()
         self.course = Course.objects.create(user=self.user, name="Python")
         self.task = Task.objects.create(
             user=self.user, course=self.course, title="Ôn tập Python",
@@ -123,6 +126,7 @@ class BrowserChecks(StaticLiveServerTestCase):
         self.page.wait_for_load_state("networkidle")
 
     def test_anonymous_pages_fit_small_screens_and_sidebar_closes_with_escape(self):
+        menu_button = self.page.get_by_role("button", name="Mở menu điều hướng")
         for width in (320, 375, 800, 1920):
             self.page.set_viewport_size({"width": width, "height": 1000})
             for path in ("/accounts/login/", "/accounts/register/", "/accounts/password/reset/"):
@@ -134,13 +138,13 @@ class BrowserChecks(StaticLiveServerTestCase):
                 })""")
                 self.assertLessEqual(sizes["page"], sizes["viewport"] + 1, (width, path, sizes))
                 self.assertLessEqual(sizes["content"], sizes["main"] + 1, (width, path, sizes))
-                expect(self.page.locator("#sidebarToggle")).to_have_count(0)
+                expect(menu_button).to_have_count(0)
         self.page.set_viewport_size({"width": 375, "height": 1000})
         self.login()
-        self.page.get_by_role("button", name="Mở menu điều hướng").click()
-        expect(self.page.locator("#sidebarToggle")).to_have_attribute("aria-expanded", "true")
+        menu_button.click()
+        expect(menu_button).to_have_attribute("aria-expanded", "true")
         self.page.keyboard.press("Escape")
-        expect(self.page.locator("#sidebarToggle")).to_have_attribute("aria-expanded", "false")
+        expect(menu_button).to_have_attribute("aria-expanded", "false")
         self.assertEqual(self.errors, [])
 
     def test_pages_fit_mobile_tablet_and_desktop(self):
@@ -263,9 +267,12 @@ class BrowserChecks(StaticLiveServerTestCase):
         self.assertEqual(Path(updated_file.value.path()).read_bytes(), b"Updated browser notes")
 
         self.goto("/ai/")
-        self.page.get_by_role("button", name="Phân tích deadline").click()
-        self.page.wait_for_load_state("networkidle")
-        expect(self.page.get_by_role("button", name="Ẩn bản phân tích")).to_be_visible()
+        with patch.object(AIServiceBridge, "_call_openai", side_effect=OSError):
+            self.page.get_by_role("button", name="Chạy phân tích mới").first.click()
+            expect(self.page.get_by_text("AI lỗi, dùng phân tích theo quy tắc")).to_be_visible()
+        dismiss = self.page.get_by_role("button", name="Ẩn bản phân tích")
+        dismiss.click()
+        expect(dismiss).to_have_count(0)
 
         self.goto("/notifications/")
         self.page.get_by_role("button", name="Đánh dấu đã đọc").click()

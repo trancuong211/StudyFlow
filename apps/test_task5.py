@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone as utc
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from unittest import skipUnless
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
@@ -14,6 +14,7 @@ from django.urls import reverse
 
 from ai_service.api.schemas import TaskInputSchema
 from ai_service.services.risk import score_task
+from apps.ai_assistant.models import AIConfiguration
 from apps.ai_assistant.planning import (
     MAX_AGE, ProposalPlanner, apply_proposal, current_task_risks, risk_cards,
 )
@@ -80,13 +81,29 @@ class Task5Tests(TestCase):
 
     def test_live_risks_do_not_call_provider_or_create_insights(self):
         self.task()
-        with patch('apps.ai_assistant.services.requests.post') as provider:
+        config = AIConfiguration.objects.create(user=self.user, provider='openai')
+        config.set_api_key('test-key')
+        config.save()
+        with patch.object(AIServiceBridge, '_call_openai') as provider:
             cards, extra = risk_cards(self.user)
         provider.assert_not_called()
         self.assertEqual(extra, 0)
         self.assertEqual(cards[0]['risk_level'], 'HIGH')
         self.assertTrue(cards[0]['proposal'])
         self.assertFalse(self.user.ai_insights.exists())
+
+    def test_filtered_task_list_keeps_risk_badges_on_second_page(self):
+        for number in range(21):
+            selected = self.task(title=f'Bài tập {number}', priority=Task.Priority.HIGH)
+        unrelated = self.task(title='Việc khác', priority=Task.Priority.LOW)
+
+        response = self.client.get(reverse('tasks:list'), {
+            'q': 'Bài tập', 'priority': Task.Priority.HIGH, 'page': 2,
+        })
+
+        self.assertEqual(response.context['page_obj'].number, 2)
+        self.assertContains(response, f'data-task-risk="{selected.pk}"')
+        self.assertNotContains(response, f'data-task-risk="{unrelated.pk}"')
 
     def test_add_proposal_applies_only_after_post_and_is_preserved(self):
         task = self.task()
@@ -208,15 +225,17 @@ class Task5Tests(TestCase):
         secure_client.force_login(self.user)
         self.assertEqual(secure_client.post(url, {}).status_code, 403)
 
-    def test_service_cannot_override_local_task_scores(self):
+    def test_provider_cannot_override_local_task_scores(self):
         task = self.task()
-        response = Mock()
-        response.json.return_value = {'title': 'Diễn giải', 'summary': 'Nhận xét',
-            'risk_level': 'LOW', 'advice': 'Lời khuyên', 'source': 'openai',
-            'task_risks': [{'task_id': task.pk, 'title': task.title, 'score': 0,
-                'risk_level': 'LOW', 'missing_minutes': 0, 'reasons': []}]}
-        with patch('apps.ai_assistant.services.requests.post', return_value=response):
+        config = AIConfiguration.objects.create(user=self.user, provider='openai')
+        config.set_api_key('test-key')
+        config.save()
+        response = '{"title": "Diễn giải", "summary": "Nhận xét", "risk_level": "LOW", "task_risks": [{"score": 0}]}'
+        with patch.object(AIServiceBridge, '_call_openai', return_value=response) as provider:
             insight = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
+        provider.assert_called_once()
+        self.assertEqual(insight.content, 'Nhận xét')
+        self.assertEqual(insight.source, 'openai')
         self.assertEqual(insight.risk_level, 'HIGH')
         self.assertEqual(insight.details['task_risks'][0]['task_id'], task.pk)
         self.assertGreaterEqual(insight.details['task_risks'][0]['score'], 70)

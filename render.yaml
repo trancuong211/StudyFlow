@@ -4,14 +4,16 @@ envVarGroups:
     envVars:
       - key: SECRET_KEY
         generateValue: true
-      - key: AI_SERVICE_TOKEN
-        generateValue: true
       - key: DEBUG
         value: "False"
       - key: USE_SQLITE
         value: "False"
       - key: PYTHON_VERSION
         value: "3.11.11"
+      - key: EMAIL_PORT
+        value: "587"
+      - key: EMAIL_USE_TLS
+        value: "True"
 services:
   - type: web
     name: studyflow-web
@@ -37,21 +39,16 @@ services:
       - key: CELERY_RESULT_BACKEND
         fromService:
           { name: studyflow-redis, type: keyvalue, property: connectionString }
-      - key: AI_SERVICE_HOSTPORT
-        fromService: { name: studyflow-ai, type: pserv, property: hostport }
-  - type: pserv
-    name: studyflow-ai
-    runtime: python
-    region: singapore
-    plan: 0.5c-512mb
-    buildCommand: pip install -r ai_service/requirements.txt
-    startCommand: uvicorn ai_service.main:app --host 0.0.0.0 --port 8001
-    envVars:
-      - fromGroup: studyflow-shared
-      - key: OPENAI_API_KEY
+      - key: SITE_URL
         sync: false
-      - key: OPENAI_MODEL
-        value: gpt-4o-mini
+      - key: EMAIL_HOST
+        sync: false
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
+      - key: DEFAULT_FROM_EMAIL
+        sync: false
   - type: worker
     name: studyflow-worker
     runtime: python
@@ -69,9 +66,15 @@ services:
       - key: CELERY_RESULT_BACKEND
         fromService:
           { name: studyflow-redis, type: keyvalue, property: connectionString }
-      - key: AI_SERVICE_HOSTPORT
-        fromService: { name: studyflow-ai, type: pserv, property: hostport }
       - key: SITE_URL
+        sync: false
+      - key: EMAIL_HOST
+        sync: false
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
+      - key: DEFAULT_FROM_EMAIL
         sync: false
   - type: worker
     name: studyflow-beat
