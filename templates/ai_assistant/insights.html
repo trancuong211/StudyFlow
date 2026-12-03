@@ -89,20 +89,37 @@
 
     {% if pending %}
     <div class="card card--pad-lg" id="ai-pending" role="status" aria-live="polite">
-        <p class="empty__title">AI đang phân tích…</p>
-        <p class="empty__text">Kết quả sẽ tự cập nhật khi hoàn tất, bạn không cần tải lại trang.</p>
+        <p class="empty__title" id="ai-pending-title">AI đang phân tích…</p>
+        <p class="empty__text" id="ai-pending-message">Kết quả sẽ tự cập nhật khi hoàn tất, bạn không cần tải lại trang.</p>
     </div>
     <script>
     (function () {
         var statusUrl = "{% url 'ai_assistant:analysis_status' %}";
         var tries = 0;
+        var pendingTitle = document.getElementById('ai-pending-title');
+        var pendingMessage = document.getElementById('ai-pending-message');
+        function showStatus(title, message) {
+            pendingTitle.textContent = title;
+            pendingMessage.textContent = message;
+        }
         function poll() {
             fetch(statusUrl, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
-                .then(function (response) { return response.json(); })
+                .then(function (response) {
+                    if (!response.ok) {
+                        throw new Error('Không lấy được trạng thái phân tích.');
+                    }
+                    return response.json();
+                })
                 .then(function (data) {
                     if (data.status === 'pending' && tries < 60) {
                         tries += 1;
                         setTimeout(poll, 2000);
+                    } else if (data.status === 'done' || data.status === 'idle') {
+                        window.location = "{% url 'ai_assistant:insights' %}";
+                    } else if (data.status === 'failed') {
+                        showStatus('Phân tích AI không hoàn tất', 'Đã xảy ra lỗi khi xử lý. Vui lòng bấm “Chạy phân tích mới” để thử lại.');
+                    } else if (data.status === 'timeout' || tries >= 60) {
+                        showStatus('Phân tích AI đang bị chậm', 'Chưa nhận được kết quả. Bạn có thể bấm “Chạy phân tích mới” để thử lại.');
                     } else {
                         window.location = "{% url 'ai_assistant:insights' %}";
                     }
@@ -111,6 +128,8 @@
                     if (tries < 60) {
                         tries += 1;
                         setTimeout(poll, 3000);
+                    } else {
+                        showStatus('Không thể kiểm tra kết quả', 'Kết nối kiểm tra trạng thái bị gián đoạn. Tải lại trang hoặc chạy phân tích mới.');
                     }
                 });
         }

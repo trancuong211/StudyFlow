@@ -2,6 +2,8 @@ import logging
 from datetime import datetime, timedelta
 
 import requests
+from celery import current_app
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
@@ -78,11 +80,30 @@ def _has_ai_key(user):
     return bool(config.is_active and config.get_api_key())
 
 
-def _mark_pending(request, kind):
+def _mark_pending(request, kind, task_id):
     request.session['ai_pending'] = {
         'kind': kind,
         'since': timezone.now().isoformat(),
+        'task_id': task_id,
     }
+
+
+def _run_inline_without_worker(task, user_id):
+    if not settings.DEBUG or settings.CELERY_TASK_ALWAYS_EAGER:
+        return False
+
+    try:
+        workers = current_app.control.ping(timeout=1)
+    except Exception:
+        logger.warning('Không kiểm tra được Celery worker; chạy phân tích AI trực tiếp trong DEBUG.', exc_info=True)
+        workers = []
+
+    if workers:
+        return False
+
+    logger.info('Không có Celery worker; chạy phân tích AI trực tiếp trong DEBUG.')
+    task.apply(args=(user_id, True), throw=True)
+    return True
 
 
 @login_required
@@ -116,6 +137,21 @@ def analysis_status(request):
     ).exists():
         request.session.pop('ai_pending', None)
         return JsonResponse({'status': 'done'})
+    task_id = pending.get('task_id')
+    if task_id:
+        task_result = current_app.AsyncResult(task_id)
+        if task_result.failed():
+            logger.error(
+                'Tác vụ phân tích AI thất bại cho user_id=%s, task_id=%s, error_type=%s',
+                request.user.pk,
+                task_id,
+                type(task_result.result).__name__,
+            )
+            request.session.pop('ai_pending', None)
+            return JsonResponse({'status': 'failed'})
+        if task_result.successful():
+            request.session.pop('ai_pending', None)
+            return JsonResponse({'status': 'failed'})
     if timezone.now() - since > timedelta(seconds=90):
         request.session.pop('ai_pending', None)
         return JsonResponse({'status': 'timeout'})
@@ -129,14 +165,21 @@ def generate_insight(request):
     if not _has_ai_key(request.user):
         messages.warning(request, 'Vui lòng nhập API key trong Cài đặt AI trước khi chạy phân tích.')
         return redirect('ai_assistant:settings')
-    _mark_pending(request, AIInsight.InsightType.DEADLINE_RISK)
+    ran_inline = False
     try:
-        generate_deadline_insight.delay(request.user.pk, True)
+        ran_inline = _run_inline_without_worker(generate_deadline_insight, request.user.pk)
+        if ran_inline:
+            messages.success(request, 'Đã hoàn tất phân tích lịch và deadline.')
+        else:
+            result = generate_deadline_insight.delay(request.user.pk, True)
+            _mark_pending(request, AIInsight.InsightType.DEADLINE_RISK, result.id)
     except Exception:
-        logger.exception('Không xếp được tác vụ phân tích AI cho user_id=%s', request.user.pk)
-        messages.error(request, 'Không thể bắt đầu phân tích AI. Vui lòng thử lại sau.')
+        request.session.pop('ai_pending', None)
+        logger.exception('Không thể hoàn tất hoặc xếp tác vụ phân tích AI cho user_id=%s', request.user.pk)
+        messages.error(request, 'Không thể hoàn tất phân tích AI. Vui lòng thử lại sau.')
     else:
-        messages.info(request, 'AI đang phân tích lịch và deadline. Trang sẽ tự cập nhật.')
+        if not ran_inline:
+            messages.info(request, 'AI đang phân tích lịch và deadline. Trang sẽ tự cập nhật.')
     return redirect('ai_assistant:insights')
 
 @login_required
@@ -233,10 +276,11 @@ def generate_summary(request):
     if not _has_ai_key(request.user):
         messages.warning(request, 'Vui lòng nhập API key trong Cài đặt AI trước khi tạo tóm tắt.')
         return redirect('ai_assistant:settings')
-    _mark_pending(request, AIInsight.InsightType.DAILY_SUMMARY)
     try:
-        generate_daily_summary.delay(request.user.pk, True)
+        result = generate_daily_summary.delay(request.user.pk, True)
+        _mark_pending(request, AIInsight.InsightType.DAILY_SUMMARY, result.id)
     except Exception:
+        request.session.pop('ai_pending', None)
         logger.exception('Không xếp được tác vụ tóm tắt AI cho user_id=%s', request.user.pk)
         messages.error(request, 'Không thể bắt đầu tạo tóm tắt. Vui lòng thử lại sau.')
     else:

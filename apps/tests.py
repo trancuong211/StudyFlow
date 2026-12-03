@@ -316,6 +316,69 @@ class AIAssistantTests(TestCase):
         self.assertRedirects(response, reverse('ai_assistant:settings'))
         self.assertFalse(AIInsight.objects.filter(user=self.user).exists())
 
+    def test_generate_insight_runs_inline_in_debug_without_worker(self):
+        config = AIConfiguration.objects.create(user=self.user, provider='openai')
+        config.set_api_key('sk-user-key')
+        config.save()
+        message = mock.Mock(content='{"title": "Tiêu đề", "summary": "Đã phân tích", "advice": "Tiếp tục"}')
+        fake_response = mock.Mock(choices=[mock.Mock(message=message)])
+        fake_client = mock.Mock()
+        fake_client.chat.completions.create.return_value = fake_response
+
+        with mock.patch('apps.ai_assistant.views.settings.DEBUG', True), \
+                mock.patch('apps.ai_assistant.views.settings.CELERY_TASK_ALWAYS_EAGER', False), \
+                mock.patch('apps.ai_assistant.views.current_app.control.ping', return_value=[]), \
+                mock.patch('openai.OpenAI', return_value=fake_client):
+            response = self.client.post(reverse('ai_assistant:generate_insight'))
+
+        self.assertRedirects(response, reverse('ai_assistant:insights'))
+        insight = AIInsight.objects.get(user=self.user)
+        self.assertEqual(insight.content, 'Đã phân tích')
+        self.assertNotIn('ai_pending', self.client.session)
+
+    def test_generate_insight_queues_when_worker_is_available(self):
+        config = AIConfiguration.objects.create(user=self.user, provider='openai')
+        config.set_api_key('sk-user-key')
+        config.save()
+        queued = mock.Mock(id='task-123')
+
+        with mock.patch('apps.ai_assistant.views.settings.DEBUG', True), \
+                mock.patch('apps.ai_assistant.views.settings.CELERY_TASK_ALWAYS_EAGER', False), \
+                mock.patch(
+                    'apps.ai_assistant.views.current_app.control.ping',
+                    return_value=[{'worker': {'ok': 'pong'}}],
+                ), \
+                mock.patch(
+                    'apps.ai_assistant.views.generate_deadline_insight.delay',
+                    return_value=queued,
+                ) as delay:
+            response = self.client.post(reverse('ai_assistant:generate_insight'))
+
+        self.assertRedirects(response, reverse('ai_assistant:insights'))
+        delay.assert_called_once_with(self.user.pk, True)
+        self.assertEqual(self.client.session['ai_pending']['task_id'], 'task-123')
+
+    def test_analysis_status_reports_failed_task(self):
+        session = self.client.session
+        session['ai_pending'] = {
+            'kind': AIInsight.InsightType.DEADLINE_RISK,
+            'since': timezone.now().isoformat(),
+            'task_id': 'task-failed',
+        }
+        session.save()
+        failed_result = mock.Mock()
+        failed_result.failed.return_value = True
+        failed_result.result = RuntimeError('task failed')
+
+        with mock.patch(
+            'apps.ai_assistant.views.current_app.AsyncResult',
+            return_value=failed_result,
+        ):
+            response = self.client.get(reverse('ai_assistant:analysis_status'))
+
+        self.assertEqual(response.json(), {'status': 'failed'})
+        self.assertNotIn('ai_pending', self.client.session)
+
     def test_generate_insight_with_key_and_model_error_falls_back_to_rules(self):
         config = AIConfiguration.objects.create(user=self.user, provider='openai')
         config.set_api_key('sk-user-key')
