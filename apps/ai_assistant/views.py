@@ -89,19 +89,19 @@ def _mark_pending(request, kind, task_id):
 
 
 def _run_inline_without_worker(task, user_id):
-    if not settings.DEBUG or settings.CELERY_TASK_ALWAYS_EAGER:
+    if settings.CELERY_TASK_ALWAYS_EAGER:
         return False
 
     try:
         workers = current_app.control.ping(timeout=1)
     except Exception:
-        logger.warning('Không kiểm tra được Celery worker; chạy phân tích AI trực tiếp trong DEBUG.', exc_info=True)
+        logger.warning('Không kiểm tra được Celery worker; chạy phân tích AI trực tiếp.', exc_info=True)
         workers = []
 
     if workers:
         return False
 
-    logger.info('Không có Celery worker; chạy phân tích AI trực tiếp trong DEBUG.')
+    logger.warning('Không có Celery worker; chạy phân tích AI trực tiếp.')
     task.apply(args=(user_id, True), throw=True)
     return True
 

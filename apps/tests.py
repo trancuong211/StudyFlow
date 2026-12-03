@@ -316,7 +316,7 @@ class AIAssistantTests(TestCase):
         self.assertRedirects(response, reverse('ai_assistant:settings'))
         self.assertFalse(AIInsight.objects.filter(user=self.user).exists())
 
-    def test_generate_insight_runs_inline_in_debug_without_worker(self):
+    def test_generate_insight_runs_inline_without_worker(self):
         config = AIConfiguration.objects.create(user=self.user, provider='openai')
         config.set_api_key('sk-user-key')
         config.save()
@@ -325,7 +325,7 @@ class AIAssistantTests(TestCase):
         fake_client = mock.Mock()
         fake_client.chat.completions.create.return_value = fake_response
 
-        with mock.patch('apps.ai_assistant.views.settings.DEBUG', True), \
+        with mock.patch('apps.ai_assistant.views.settings.DEBUG', False), \
                 mock.patch('apps.ai_assistant.views.settings.CELERY_TASK_ALWAYS_EAGER', False), \
                 mock.patch('apps.ai_assistant.views.current_app.control.ping', return_value=[]), \
                 mock.patch('openai.OpenAI', return_value=fake_client):
