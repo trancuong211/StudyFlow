@@ -4,7 +4,8 @@
 
 Tài liệu liên quan:
 - [KIEM_TRA_CHUC_NANG.md](KIEM_TRA_CHUC_NANG.md) — kiểm tra chức năng và cách chạy test trình duyệt.
-- [TASK_5_HOAN_THIEN.md](TASK_5_HOAN_THIEN.md) — cảnh báo deadline và gợi ý điều chỉnh lịch.
+- [DESIGN.md](DESIGN.md) — quy ước giao diện.
+- [AGENTS.md](AGENTS.md) — quy ước làm việc trong repo.
 
 ## Tính năng
 
@@ -17,7 +18,6 @@ Tài liệu liên quan:
 - **Tài liệu**: link hoặc file tối đa 10 MB, gắn môn/task, tải xuống riêng tư.
 - **Nhắc việc**: thông báo trong app và email tùy chọn qua Celery/Beat.
 - **Trợ lý AI**: cảnh báo rủi ro deadline, thói quen 30 ngày, tóm tắt ngày; dùng API key riêng của từng người dùng và có fallback theo quy tắc.
-- **Rủi ro từng công việc**: điểm 0–100, cảnh báo đỏ trước hạn, gợi ý bổ sung hoặc dời khung học. Xem [lưu đồ tính điểm](static/diagrams/task5-risk-flow.svg).
 - **Google Calendar**: OAuth, nhập sự kiện bận từ lịch primary, xuất/cập nhật khung học, refresh token.
 
 ## Công nghệ
@@ -202,7 +202,7 @@ python manage.py collectstatic --noinput
 git diff --check
 ```
 
-GitHub Actions chạy test trên SQLite và PostgreSQL. Test bao phủ auth, ownership, CRUD, lập lịch/goal/deadline/busy, timer, tài liệu/rollback, mock Google, email chống trùng/retry và AI (fallback, cache, tác vụ nền).
+GitHub Actions chạy test trên PostgreSQL. Test bao phủ auth, ownership, CRUD, lập lịch/goal/deadline/busy, timer, tài liệu/rollback, mock Google, email chống trùng/retry và AI (fallback, cache, tác vụ nền).
 
 Kiểm tra Chromium riêng (database test tách biệt, không đụng dữ liệu local):
 

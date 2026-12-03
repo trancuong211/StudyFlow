@@ -88,10 +88,11 @@ class FunctionalReviewTests(TestCase):
 
     def test_risk_cache_is_invalidated_after_task_changes(self):
         task = self.task()
-        before = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
-        task.deadline = NOW - timedelta(hours=1)
-        task.save()
-        after = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
+        with patch("apps.ai_assistant.services.requests.post", side_effect=OSError):
+            before = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
+            task.deadline = NOW - timedelta(hours=1)
+            task.save()
+            after = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
         self.assertNotEqual(before.pk, after.pk)
         self.assertEqual(after.risk_level, "CRITICAL")
 
@@ -99,14 +100,18 @@ class FunctionalReviewTests(TestCase):
         task = self.task()
         task.deadline = NOW + timedelta(hours=4)
         task.save()
-        before = AIServiceBridge.daily_summary(self.user)
-        task.mark_completed()
-        after = AIServiceBridge.daily_summary(self.user)
+        with patch("apps.ai_assistant.services.requests.post", side_effect=OSError):
+            before = AIServiceBridge.daily_summary(self.user)
+            task.mark_completed()
+            after = AIServiceBridge.daily_summary(self.user)
         self.assertNotEqual(before.pk, after.pk)
 
     def test_daily_briefing_retries_failed_email_without_duplicate_insight(self):
         self.task()
-        with patch("apps.notifications.tasks.send_mail", side_effect=OSError):
+        with (
+            patch("apps.ai_assistant.services.requests.post", side_effect=OSError),
+            patch("apps.notifications.tasks.send_mail", side_effect=OSError),
+        ):
             daily_briefings()
         notification = Notification.objects.get(user=self.user)
         self.assertIsNone(notification.emailed_at)

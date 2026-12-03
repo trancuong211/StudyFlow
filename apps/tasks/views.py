@@ -11,7 +11,6 @@ import unicodedata
 from .models import Task
 from apps.courses.models import Course
 from apps.scheduler.engine.optimizer import ScheduleOptimizer
-from apps.scheduler.progress import focus_minutes_map, planned_minutes_map, remaining_minutes
 
 logger = logging.getLogger(__name__)
 
@@ -131,18 +130,7 @@ def task_list(request):
     if course_value is not None:
         tasks = tasks.filter(course_id=course_value)
 
-    page_obj = Paginator(tasks.order_by('deadline', '-priority', 'pk'), 20).get_page(request.GET.get('page'))
-    page_obj.object_list = list(page_obj.object_list)
-    active_tasks = [task for task in page_obj if task.status != Task.Status.COMPLETED]
-    if active_tasks:
-        from apps.ai_assistant.planning import current_task_risks
-
-        risks = {risk['task_id']: risk for risk in current_task_risks(request.user)}
-        focus = focus_minutes_map(request.user, active_tasks)
-        planned = planned_minutes_map(request.user, active_tasks)
-        for task in active_tasks:
-            task.is_scheduled = planned.get(task.pk, 0) >= remaining_minutes(task, focus.get(task.pk, 0))
-            task.deadline_risk = risks.get(task.pk)
+    page_obj = Paginator(tasks, 20).get_page(request.GET.get('page'))
     return render(request, 'tasks/task_list.html', {
         'tasks': page_obj,
         'page_obj': page_obj,

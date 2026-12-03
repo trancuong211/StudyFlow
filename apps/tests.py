@@ -342,12 +342,12 @@ class AIAssistantTests(TestCase):
         self.assertEqual(insight.content, 'phan hoi khong phai json')
         self.assertEqual(insight.source, 'openai')
 
-    def test_daily_summary_without_key_summarizes_an_empty_day(self):
+    def test_daily_summary_without_key_redirects_to_settings(self):
         response = self.client.post(reverse('ai_assistant:daily_summary'))
-        self.assertRedirects(response, reverse('ai_assistant:insights'))
-        insight = AIInsight.objects.get(user=self.user, insight_type='DAILY_SUMMARY')
-        self.assertEqual(insight.source, 'rules')
-        self.assertIn('0 công việc', insight.content)
+        self.assertRedirects(response, reverse('ai_assistant:settings'))
+        self.assertFalse(
+            AIInsight.objects.filter(user=self.user, insight_type='DAILY_SUMMARY').exists()
+        )
 
     def test_daily_summary_with_key_uses_model(self):
         config = AIConfiguration.objects.create(user=self.user, provider='openai')
@@ -504,7 +504,7 @@ class AIAssistantTests(TestCase):
         fake_client.chat.completions.create.return_value = fake_response
 
         with mock.patch('openai.OpenAI', return_value=fake_client) as openai_cls, \
-                mock.patch('requests.post') as post:
+                mock.patch('apps.ai_assistant.services.requests.post') as post:
             response = self.client.post(reverse('ai_assistant:generate_insight'))
 
         self.assertEqual(response.status_code, 302)

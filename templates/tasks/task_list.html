@@ -83,9 +83,6 @@
                         {% else %}
                         <span class="badge">{{ task.get_priority_display }}</span>
                         {% endif %}
-                        {% if task.deadline_risk %}
-                        <span class="inline-flex" data-task-risk="{{ task.pk }}">{% include 'ai_assistant/risk_badge.html' with risk=task.deadline_risk %}</span>
-                        {% endif %}
                     </div>
                     <div class="list-row__meta">
                         <span>
@@ -107,16 +104,10 @@
                         </span>
                         {% endif %}
                     </div>
-                    {% if task.deadline_risk %}
-                    <p class="text-xs text-slate-500 mt-1.5">{{ task.deadline_risk.reasons.0 }}</p>
-                    {% endif %}
                 </div>
             </div>
 
             <div class="list-row__actions">
-                {% if task.deadline_risk %}
-                <a href="{% url 'ai_assistant:insights' %}?task={{ task.pk }}#task-risk-{{ task.pk }}" class="btn btn--secondary btn--sm">Gợi ý lịch</a>
-                {% endif %}
                 <a href="{% url 'tasks:edit' task.id %}" class="btn btn--secondary btn--sm">Sửa</a>
                 <a href="{% url 'tasks:delete' task.id %}" class="btn btn--danger-ghost btn--sm">Xóa</a>
             </div>
