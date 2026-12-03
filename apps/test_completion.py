@@ -201,8 +201,7 @@ class CompletionTests(TestCase):
         self.user.save()
         self.block(minutes=120, is_locked=True)
         self.assertContains(self.client.get("/scheduler/"), "vượt mục tiêu")
-        with patch("apps.ai_assistant.services.requests.post", side_effect=OSError()):
-            insight = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
+        insight = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
         self.assertEqual(insight.risk_level, "HIGH")
 
     def test_same_deadline_prefers_high_priority(self):
@@ -447,6 +446,9 @@ class CompletionTests(TestCase):
             url = reverse("resources:download", args=[item.pk])
             response = self.client.get(url)
             self.assertEqual(response.status_code, 200)
+            # Consume through Django's test-client iterator so it closes the file
+            # with close_old_connections temporarily disconnected. Calling
+            # response.close() directly closes PostgreSQL's TestCase transaction.
             self.assertEqual(b"".join(response.streaming_content), b"%PDF notes")
             self.client.force_login(self.other)
             self.assertEqual(self.client.get(url).status_code, 404)
@@ -537,10 +539,9 @@ class CompletionTests(TestCase):
 
     def test_ai_fallback_cached_and_summary(self):
         self.task()
-        with patch("apps.ai_assistant.services.requests.post", side_effect=OSError()):
-            first = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
-            second = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
-            summary = AIServiceBridge.daily_summary(self.user)
+        first = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
+        second = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
+        summary = AIServiceBridge.daily_summary(self.user)
         self.assertEqual(first.pk, second.pk)
         self.assertEqual(first.source, "rules")
         self.assertEqual(summary.insight_type, "DAILY_SUMMARY")
