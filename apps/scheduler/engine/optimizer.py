@@ -56,17 +56,42 @@ class ScheduleOptimizer:
         return slots
 
     def _daily_load(self):
+        """Phút đã chiếm mỗi ngày; phiên Pomodoro trùng khung đã xếp không bị đếm đôi."""
         from apps.pomodoro.models import PomodoroSession
+
         load = defaultdict(int)
-        for offset in range(self.days_ahead):
-            day = self.start_date + timedelta(days=offset)
-            start = datetime.combine(day, time.min, self.zone)
-            end = datetime.combine(day + timedelta(days=1), time.min, self.zone)
-            for b in ScheduleBlock.objects.filter(user=self.user,
-                                                   start_time__lt=end, end_time__gt=max(start, timezone.now())):
-                load[day] += max(0, int((min(b.end_time, end) - max(b.start_time, start, timezone.now())).total_seconds()/60))
-            load[day] += sum(PomodoroSession.objects.filter(user=self.user, completed=True, session_type='WORK',
-                            start_time__gte=start, start_time__lt=end).values_list('duration_minutes', flat=True))
+        now = timezone.now()
+        block_intervals = []
+        for block in ScheduleBlock.objects.filter(
+            user=self.user, start_time__lt=self.window_end, end_time__gt=now
+        ):
+            block_intervals.append((block.start_time, block.end_time))
+            block_end = min(block.end_time, self.window_end)
+            cursor = max(block.start_time, now)
+            while cursor < block_end:
+                day = cursor.astimezone(self.zone).date()
+                day_end = datetime.combine(day + timedelta(days=1), time.min, self.zone)
+                segment_end = min(block_end, day_end)
+                if segment_end <= cursor:
+                    break
+                load[day] += int((segment_end - cursor).total_seconds() / 60)
+                cursor = segment_end
+        for session in PomodoroSession.objects.filter(
+            user=self.user,
+            completed=True,
+            session_type=PomodoroSession.SessionType.WORK,
+            start_time__gte=self.window_start,
+            start_time__lt=self.window_end,
+        ):
+            session_end = session.end_time or (
+                session.start_time + timedelta(minutes=session.duration_minutes)
+            )
+            if any(
+                start < session_end and end > session.start_time
+                for start, end in block_intervals
+            ):
+                continue
+            load[session.start_time.astimezone(self.zone).date()] += session.duration_minutes
         return load
 
     @transaction.atomic

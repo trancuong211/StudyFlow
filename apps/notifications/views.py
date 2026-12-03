@@ -3,6 +3,8 @@ from django.core.paginator import Paginator
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
+from apps.ai_assistant.services import clean_ai_text
+
 from .models import Notification
 
 
@@ -11,6 +13,11 @@ def notification_list(request):
     page_obj = Paginator(
         Notification.objects.filter(user=request.user), 20
     ).get_page(request.GET.get("page"))
+    for item in page_obj:
+        item.content = clean_ai_text(
+            item.content,
+            fallback="Nội dung thông báo cũ không đọc được.",
+        )
     return render(
         request,
         "notifications/list.html",

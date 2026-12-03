@@ -34,4 +34,11 @@ class EncryptedTextField(models.TextField):
     def get_prep_value(self, value):
         if not value:
             return value
+        if isinstance(value, str) and value.startswith(self.prefix):
+            try:
+                self.cipher().decrypt(value[len(self.prefix) :].encode())
+            except InvalidToken:
+                pass
+            else:
+                return value
         return self.prefix + self.cipher().encrypt(str(value).encode()).decode()

@@ -49,7 +49,7 @@ class AIAnalyzer:
                 overdue.append(task.title)
             if missing and task.available_minutes is not None and task.cumulative_unscheduled_minutes > task.available_minutes:
                 deficit.append(task.title)
-            if missing and task.deadline <= now+timedelta(days=2):
+            if missing and now < task.deadline <= now+timedelta(days=2):
                 urgent.append(task.title)
             if missing:
                 unplanned.append(task.title)
@@ -78,7 +78,7 @@ class AIAnalyzer:
 
     @classmethod
     def daily_summary(cls, tasks, blocks_count, scheduled_minutes=0, daily_goal_minutes=240, habits=None, use_llm=True):
-        ordered = sorted(tasks, key=lambda t: (t.deadline, -({'Khẩn cấp': 4, 'Cao': 3}.get(t.priority, 2))))
+        ordered = sorted(tasks, key=lambda t: (t.deadline, -({'Khẩn cấp': 4, 'Cao': 3, 'Trung bình': 2, 'Thấp': 1}.get(t.priority, 2))))
         priorities = [t.title for t in ordered[:3]]
         summary = f'Hôm nay có {len(tasks)} công việc liên quan, {blocks_count} khung học ({scheduled_minutes} phút). Mục tiêu: {daily_goal_minutes} phút.'
         advice = (habits or {}).get('advice', 'Bắt đầu với một phiên Pomodoro và nghỉ ngơi giữa các phiên.')

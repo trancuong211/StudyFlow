@@ -342,6 +342,56 @@ class AIAssistantTests(TestCase):
         self.assertEqual(insight.content, 'phan hoi khong phai json')
         self.assertEqual(insight.source, 'openai')
 
+    def test_generate_insight_parses_json_with_raw_newlines(self):
+        config = AIConfiguration.objects.create(user=self.user, provider='openai')
+        config.set_api_key('sk-user-key')
+        config.save()
+        message = mock.Mock(content=(
+            '```json\n{"title": "Tiêu đề", "summary": "Dòng 1\nDòng 2", '
+            '"advice": "Làm đi", "risk_level": "LOW"}\n```'
+        ))
+        fake_response = mock.Mock(choices=[mock.Mock(message=message)])
+        fake_client = mock.Mock()
+        fake_client.chat.completions.create.return_value = fake_response
+        with mock.patch('openai.OpenAI', return_value=fake_client):
+            response = self.client.post(reverse('ai_assistant:generate_insight'))
+        self.assertEqual(response.status_code, 302)
+        insight = AIInsight.objects.filter(user=self.user).latest('created_at')
+        self.assertEqual(insight.title, 'Tiêu đề')
+        self.assertEqual(insight.content, 'Dòng 1\nDòng 2')
+        self.assertEqual(insight.actionable_advice, 'Làm đi')
+        self.assertNotIn('```', insight.content)
+        self.assertNotIn('"summary"', insight.content)
+
+    def test_insights_page_hides_legacy_raw_json(self):
+        AIInsight.objects.create(
+            user=self.user,
+            insight_type='DEADLINE_RISK',
+            title='Phân tích cũ',
+            content='{"title": "Cũ", "summary": "Nội dung sạch", "advice": "A"}',
+        )
+        response = self.client.get(reverse('ai_assistant:insights'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Nội dung sạch')
+        self.assertNotContains(response, '&quot;summary&quot;')
+
+    def test_clear_insights_dismisses_all_visible(self):
+        AIInsight.objects.create(
+            user=self.user, insight_type='DEADLINE_RISK', title='Một', content='Nội dung',
+        )
+        AIInsight.objects.create(
+            user=self.user, insight_type='DAILY_SUMMARY', title='Hai', content='Nội dung',
+        )
+        response = self.client.post(reverse('ai_assistant:clear_insights'))
+        self.assertRedirects(response, reverse('ai_assistant:insights'))
+        self.assertFalse(
+            AIInsight.objects.filter(user=self.user, is_dismissed=False).exists()
+        )
+
+    def test_clear_insights_get_returns_405(self):
+        response = self.client.get(reverse('ai_assistant:clear_insights'))
+        self.assertEqual(response.status_code, 405)
+
     def test_daily_summary_without_key_summarizes_an_empty_day(self):
         response = self.client.post(reverse('ai_assistant:daily_summary'))
         self.assertRedirects(response, reverse('ai_assistant:insights'))
