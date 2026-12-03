@@ -20,7 +20,7 @@ Không cần migration hay thư viện runtime mới.
 - `R = max(0, thời lượng ước tính − phút WORK đã hoàn thành)`.
 - `M = max(0, R − phút đã xếp hợp lệ trước deadline)`.
 - Khi `R > 0`, `q = M/R`; `ceil` là làm tròn lên.
-- `A` là số phút còn trống trước deadline, có xét mục tiêu ngày. `C` là tổng phút chưa xếp của các task theo thứ tự deadline đến task đang xét.
+- `A` là số phút còn trống trước deadline, có xét mục tiêu ngày. `C` là tổng phút chưa xếp của các task chưa quá hạn theo thứ tự deadline đến task đang xét.
 
 | Điều kiện | Điểm ứng viên |
 |---|---|
@@ -40,7 +40,7 @@ Nguồn chính: `ai_service/services/risk.py`. Django và FastAPI dùng chung qu
 
 1. Xét tối đa 31 ngày và các khung giờ học trong hồ sơ.
 2. Tìm khoảng trống trước deadline, tránh lịch bận/Google và giữ nghỉ 15 phút quanh các khung hiện có.
-3. Với khung tự động cần dời, giải phóng tạm thời khung đó trong tính toán, giữ nguyên thời lượng và tìm giờ mới.
+3. Với khung tự động cần dời, giải phóng tạm thời khung đó trong tính toán, giữ nguyên thời lượng và tìm giờ mới. Nếu không dời được cả khung, hệ thống tìm một phiên bổ sung cho phần thời lượng còn thiếu.
 4. Với phần lịch thiếu, đề xuất một phiên tối đa 120 phút, không vượt mục tiêu ngày. Nếu chỉ đáp ứng một phần, giao diện ghi rõ.
 5. Người dùng chọn áp dụng; server kiểm tra lại. Mọi gợi ý khác trên trang được làm mới sau khi áp dụng vì lịch đã thay đổi.
 
@@ -53,7 +53,7 @@ Trang phân tích hiển thị 20 task có điểm cao nhất; liên kết từ 
 3. Chọn **Xem gợi ý lịch học** để xem điểm, lý do và ngày/giờ cụ thể.
 4. Chọn **Áp dụng khung học**: khung mới được tạo và khóa; task đủ lịch chuyển về LOW.
 5. Để demo dời lịch, tạo khung tự động chưa khóa trùng lịch bận; trang AI có **Áp dụng dời lịch**, hiển thị giờ cũ và giờ mới.
-6. Mở **Tóm tắt hôm nay** để trình bày liên kết Task → Calendar → Pomodoro → AI.
+6. Chọn **Tóm tắt hôm nay** để xem công việc ưu tiên, số phút đã xếp lịch và nhận xét từ Pomodoro theo múi giờ hồ sơ. Có API key thì AI diễn giải. Nếu chưa có key hoặc lời gọi AI lỗi, ứng dụng tạo tóm tắt từ dữ liệu học tập.
 
 Lưu đồ dùng cho slide 3–8: [Mermaid](docs/task5/risk-flow.mmd), [SVG](static/diagrams/task5-risk-flow.svg), [PNG](static/diagrams/task5-risk-flow.png).
 

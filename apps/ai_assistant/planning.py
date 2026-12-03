@@ -75,8 +75,15 @@ class ProposalPlanner:
             and (block.end_time > task.deadline
                  or self.load[block.start_time.astimezone(self.optimizer.zone).date()] > self.cap
                  or any(a < block.end_time and b > block.start_time for a, b in self.busy))), None)
-        if not missing and not movable:
-            return None
+        if movable:
+            proposal = self._find_proposal(task, missing, movable)
+            if proposal:
+                return proposal
+        if missing:
+            return self._find_proposal(task, missing)
+        return None
+
+    def _find_proposal(self, task, missing, movable=None):
         intervals = self.busy + [(block.start_time-timedelta(minutes=15), block.end_time+timedelta(minutes=15))
                                  for block in self.blocks if not movable or block.pk != movable.pk]
         load = self.load.copy()
@@ -93,8 +100,8 @@ class ProposalPlanner:
             if start >= end:
                 continue
             day = start.astimezone(self.optimizer.zone).date()
-            capacity = min(int((end-start).total_seconds()/60), max(0, self.cap-load[day]), 120)
-            minutes = movable.duration_minutes if movable else min(missing, capacity)
+            capacity = min(int((end-start).total_seconds()/60), max(0, self.cap-load[day]))
+            minutes = movable.duration_minutes if movable else min(missing, capacity, 120)
             if minutes <= 0 or minutes > capacity or (not movable and minutes < min(15, missing)):
                 continue
             finish = start+timedelta(minutes=minutes)

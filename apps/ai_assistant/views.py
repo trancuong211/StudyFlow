@@ -14,7 +14,7 @@ from .forms import AIConfigurationForm
 from .model_catalog import TIER_LABELS, classify_model_tier, detect_key_tier, sort_models
 from .models import AIConfiguration, AIInsight
 from .planning import apply_proposal, risk_cards
-from .services import habit_analysis
+from .services import AIServiceBridge, habit_analysis
 from .tasks import generate_daily_summary, generate_deadline_insight
 
 logger = logging.getLogger(__name__)
@@ -81,9 +81,11 @@ def _has_ai_key(user):
 
 
 def _mark_pending(request, kind):
+    latest_id = AIInsight.objects.filter(user=request.user, insight_type=kind).order_by('-pk').values_list('pk', flat=True).first()
     request.session['ai_pending'] = {
         'kind': kind,
         'since': timezone.now().isoformat(),
+        'after_id': latest_id or 0,
     }
 
 @login_required
@@ -135,7 +137,8 @@ def analysis_status(request):
     if AIInsight.objects.filter(
         user=request.user,
         insight_type=kind,
-        created_at__gte=since - timedelta(seconds=5),
+        created_at__gte=since,
+        pk__gt=pending.get('after_id', 0),
     ).exists():
         request.session.pop('ai_pending', None)
         return JsonResponse({'status': 'done'})
@@ -155,6 +158,7 @@ def generate_insight(request):
     try:
         generate_deadline_insight.delay(request.user.pk, True)
     except Exception:
+        request.session.pop('ai_pending', None)
         logger.exception('Không xếp được tác vụ phân tích AI cho user_id=%s', request.user.pk)
         messages.error(request, 'Không thể bắt đầu phân tích AI. Vui lòng thử lại sau.')
     else:
@@ -253,12 +257,14 @@ def ai_models(request):
 @require_POST
 def generate_summary(request):
     if not _has_ai_key(request.user):
-        messages.warning(request, 'Vui lòng nhập API key trong Cài đặt AI trước khi tạo tóm tắt.')
-        return redirect('ai_assistant:settings')
+        AIServiceBridge.daily_summary(request.user, force=True)
+        messages.success(request, 'Đã tạo tóm tắt hôm nay theo dữ liệu học tập của bạn.')
+        return redirect('ai_assistant:insights')
     _mark_pending(request, AIInsight.InsightType.DAILY_SUMMARY)
     try:
         generate_daily_summary.delay(request.user.pk, True)
     except Exception:
+        request.session.pop('ai_pending', None)
         logger.exception('Không xếp được tác vụ tóm tắt AI cho user_id=%s', request.user.pk)
         messages.error(request, 'Không thể bắt đầu tạo tóm tắt. Vui lòng thử lại sau.')
     else:

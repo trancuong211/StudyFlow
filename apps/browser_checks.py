@@ -284,7 +284,15 @@ class BrowserChecks(StaticLiveServerTestCase):
         urgent, moving = self.urgent, self.moving
         self.login()
         self.goto('/tasks/')
-        expect(self.page.locator(f'[data-task-risk="{urgent.pk}"] [data-risk-level="HIGH"]')).to_be_visible()
+        warning = self.page.locator(f'[data-task-risk="{urgent.pk}"] [data-risk-level="HIGH"]')
+        expect(warning).to_be_visible()
+        red, green, blue = warning.evaluate('''badge => {
+            const pixel = document.createElement('canvas').getContext('2d');
+            pixel.fillStyle = getComputedStyle(badge).color;
+            pixel.fillRect(0, 0, 1, 1);
+            return Array.from(pixel.getImageData(0, 0, 1, 1).data).slice(0, 3);
+        }''')
+        self.assertGreater(red, max(green, blue))
         self.goto('/ai/')
         card = self.page.locator(f'#task-risk-{urgent.pk}')
         expect(card.locator('[data-risk-level="HIGH"]')).to_be_visible()
@@ -321,4 +329,6 @@ class BrowserChecks(StaticLiveServerTestCase):
         self.assertEqual(block.duration_minutes, 60)
         self.assertTrue(block.is_locked)
         self.page.screenshot(path=str(artifacts/'after-apply-desktop.png'), full_page=True)
+        self.page.get_by_role('button', name='Tóm tắt hôm nay').click()
+        expect(self.page.get_by_role('heading', name='Kế hoạch học tập hôm nay')).to_be_visible()
         self.assertEqual(self.errors, [])

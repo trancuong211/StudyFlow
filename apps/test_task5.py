@@ -14,11 +14,11 @@ from django.urls import reverse
 
 from ai_service.api.schemas import TaskInputSchema
 from ai_service.services.risk import score_task
-from apps.ai_assistant.models import AIConfiguration
+from apps.ai_assistant.models import AIConfiguration, AIInsight
 from apps.ai_assistant.planning import (
     MAX_AGE, ProposalPlanner, apply_proposal, current_task_risks, risk_cards,
 )
-from apps.ai_assistant.services import AIServiceBridge
+from apps.ai_assistant.services import AIServiceBridge, habit_analysis
 from apps.calendar_sync.models import GoogleCalendarEvent
 from apps.pomodoro.models import PomodoroSession
 from apps.scheduler.engine.optimizer import ScheduleOptimizer
@@ -69,6 +69,13 @@ class Task5Tests(TestCase):
         self.assertLess(self.score(planned_minutes=90).score, self.score().score)
         result = self.score(planned_minutes=120, available_minutes=0, cumulative_unscheduled_minutes=500)
         self.assertEqual(result.score, 0)
+
+    def test_overdue_work_does_not_consume_capacity_for_future_deadlines(self):
+        overdue = self.task(estimated_duration=10000, deadline=NOW-timedelta(days=3))
+        future = self.task(deadline=NOW+timedelta(days=5))
+        risks = {risk['task_id']: risk for risk in current_task_risks(self.user)}
+        self.assertEqual(risks[overdue.pk]['risk_level'], 'CRITICAL')
+        self.assertEqual(risks[future.pk]['risk_level'], 'MEDIUM')
 
     def test_risk_badge_for_future_deadline_is_red_and_per_task(self):
         task = self.task()
@@ -138,6 +145,29 @@ class Task5Tests(TestCase):
         self.assertEqual(block.duration_minutes, 60)
         self.assertNotEqual(block.start_time, NOW+timedelta(hours=2))
         self.assertEqual(ScheduleBlock.objects.count(), 1)
+
+    def test_move_preserves_a_block_longer_than_the_new_session_limit(self):
+        task = self.task(estimated_duration=150)
+        block = self.block(task, end_time=NOW+timedelta(hours=4, minutes=30))
+        BusyPeriod.objects.create(user=self.user, title='Bận', start_time=block.start_time, end_time=block.end_time)
+        proposal = ProposalPlanner(self.user).propose(task)
+        self.assertIsNotNone(proposal)
+        self.assertEqual((proposal['kind'], proposal['minutes']), ('move', 150))
+        applied = apply_proposal(self.user, proposal['token'])
+        self.assertEqual((applied.pk, applied.duration_minutes), (block.pk, 150))
+        self.assertTrue(applied.is_locked)
+
+    def test_add_partial_session_when_the_full_block_cannot_be_moved_before_deadline(self):
+        task = self.task(estimated_duration=120, deadline=NOW+timedelta(hours=2))
+        block = self.block(task, start_time=NOW+timedelta(hours=3), end_time=NOW+timedelta(hours=5))
+        proposal = ProposalPlanner(self.user).propose(task)
+        self.assertIsNotNone(proposal)
+        self.assertEqual((proposal['kind'], proposal['minutes'], proposal['partial']), ('add', 60, True))
+        applied = apply_proposal(self.user, proposal['token'])
+        self.assertLessEqual(applied.end_time, task.deadline)
+        self.assertTrue(applied.is_locked)
+        block.refresh_from_db()
+        self.assertEqual(block.start_time, NOW+timedelta(hours=3))
 
     def test_move_from_overloaded_day_to_another_day(self):
         self.user.daily_study_goal_hours = 1
@@ -274,6 +304,85 @@ class Task5Tests(TestCase):
         other = self.task(user=self.other, title='Bí mật')
         response = self.client.get(reverse('ai_assistant:insights'), {'task': other.pk})
         self.assertEqual(response.context['risk_cards'], [])
+
+    def test_habits_only_count_finished_work_in_the_observed_window(self):
+        sessions = [
+            (self.user, NOW-timedelta(days=offset)+timedelta(hours=2), 'WORK', True)
+            for offset in range(1, 6)
+        ] + [
+            (self.user, NOW+timedelta(hours=2), 'WORK', True),
+            (self.user, NOW-timedelta(days=31), 'WORK', True),
+            (self.user, NOW-timedelta(days=1), 'WORK', False),
+            (self.user, NOW-timedelta(days=1), 'SHORT_BREAK', True),
+            (self.other, NOW-timedelta(days=1), 'WORK', True),
+        ]
+        for user, starts, session_type, completed in sessions:
+            PomodoroSession.objects.create(
+                user=user, start_time=starts, duration_minutes=25, session_type=session_type,
+                completed=completed, is_active=False,
+            )
+        habits = habit_analysis(self.user)
+        self.assertEqual((habits['sessions_count'], habits['focus_minutes'], habits['peak_hour']), (5, 125, 9))
+        self.assertIn('09:00', habits['advice'])
+
+    def test_daily_summary_without_key_uses_local_day_and_cross_midnight_minutes(self):
+        self.user.timezone = 'America/New_York'
+        self.user.save()
+        due = self.task(title='Due today', deadline=NOW+timedelta(hours=2))
+        scheduled = self.task(title='Study tonight', deadline=NOW+timedelta(days=2))
+        self.block(scheduled, start_time=NOW+timedelta(hours=3, minutes=30), end_time=NOW+timedelta(hours=4, minutes=30))
+        self.task(title='Tomorrow', deadline=NOW+timedelta(days=1))
+        self.task(title='Already finished', deadline=due.deadline, status=Task.Status.COMPLETED)
+        self.task(user=self.other, title='Private task', deadline=due.deadline)
+
+        with patch('apps.ai_assistant.views.generate_daily_summary.delay') as enqueue:
+            response = self.client.post(reverse('ai_assistant:daily_summary'), follow=True)
+        enqueue.assert_not_called()
+        self.assertRedirects(response, reverse('ai_assistant:insights'))
+        insight = self.user.ai_insights.get(insight_type=AIInsight.InsightType.DAILY_SUMMARY)
+        self.assertEqual(insight.source, 'rules')
+        self.assertEqual(insight.details['date'], '2026-10-25')
+        self.assertEqual(insight.details['priorities'], [due.title, scheduled.title])
+        self.assertContains(response, '30 phút đã xếp lịch')
+
+    def test_daily_summary_passes_local_schedule_to_provider_and_falls_back_on_bad_json(self):
+        self.user.timezone = 'America/New_York'
+        self.user.save()
+        task = self.task(title='Prepare report', deadline=NOW+timedelta(hours=3))
+        self.block(task)
+        config = AIConfiguration.objects.create(user=self.user, provider='openai')
+        config.set_api_key('test-key')
+        config.save()
+
+        with patch.object(AIServiceBridge, '_call_openai', return_value='{"title": 42, "summary": ["bad"]}') as provider:
+            self.client.post(reverse('ai_assistant:daily_summary'))
+
+        provider.assert_called_once()
+        prompt = provider.call_args.args[2]
+        self.assertIn('2026-10-25T20:00:00-04:00', prompt)
+        self.assertIn('60 phút đã xếp lịch', prompt)
+        self.assertIn(task.title, prompt)
+        insight = self.user.ai_insights.get(insight_type=AIInsight.InsightType.DAILY_SUMMARY)
+        self.assertEqual(insight.source, 'rules')
+        self.assertEqual(insight.details['fallback_reason'], 'ai_error')
+
+    def test_status_waits_for_new_summary_and_does_not_leave_spinner_on_enqueue_error(self):
+        config = AIConfiguration.objects.create(user=self.user, provider='openai')
+        config.set_api_key('test-key')
+        config.save()
+        previous = self.user.ai_insights.create(title='Old summary')
+        AIInsight.objects.filter(pk=previous.pk).update(created_at=NOW-timedelta(seconds=2))
+        start = reverse('ai_assistant:daily_summary')
+        status = reverse('ai_assistant:analysis_status')
+        with patch('apps.ai_assistant.views.generate_daily_summary.delay'):
+            self.client.post(start)
+        self.assertEqual(self.client.get(status).json(), {'status': 'pending'})
+        self.user.ai_insights.create(title='New summary')
+        self.assertEqual(self.client.get(status).json(), {'status': 'done'})
+
+        with patch('apps.ai_assistant.views.generate_daily_summary.delay', side_effect=OSError):
+            self.client.post(start)
+        self.assertEqual(self.client.get(status).json(), {'status': 'idle'})
 
 
 @skipUnless(connection.vendor == 'postgresql', 'Row-lock concurrency requires PostgreSQL')
