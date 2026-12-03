@@ -7,6 +7,7 @@ app_name = 'ai_assistant'
 urlpatterns = [
     path('summary/', views.generate_summary, name='daily_summary'),
     path('<int:pk>/dismiss/', views.dismiss, name='dismiss'),
+    path('<int:pk>/delete/', views.delete_insight, name='delete'),
     path('', views.insights_view, name='insights'),
     path('analyze/', views.generate_insight, name='generate_insight'),
     path('status/', views.analysis_status, name='analysis_status'),

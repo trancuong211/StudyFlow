@@ -316,6 +316,51 @@ class AIAssistantTests(TestCase):
         self.assertRedirects(response, reverse('ai_assistant:settings'))
         self.assertFalse(AIInsight.objects.filter(user=self.user).exists())
 
+    def test_delete_insight_get_shows_confirmation_without_deleting(self):
+        insight = AIInsight.objects.create(
+            user=self.user,
+            insight_type=AIInsight.InsightType.DEADLINE_RISK,
+            title='Phân tích cần xóa',
+            content='Nội dung',
+        )
+
+        response = self.client.get(reverse('ai_assistant:delete', args=[insight.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'không thể hoàn tác')
+        self.assertTrue(AIInsight.objects.filter(pk=insight.pk).exists())
+
+    def test_delete_insight_post_permanently_removes_owned_insight(self):
+        insight = AIInsight.objects.create(
+            user=self.user,
+            insight_type=AIInsight.InsightType.DEADLINE_RISK,
+            title='Phân tích cần xóa',
+            content='Nội dung',
+        )
+
+        response = self.client.post(reverse('ai_assistant:delete', args=[insight.pk]))
+
+        self.assertRedirects(response, reverse('ai_assistant:insights'))
+        self.assertFalse(AIInsight.objects.filter(pk=insight.pk).exists())
+
+    def test_delete_insight_cannot_delete_another_users_insight(self):
+        other_user = User.objects.create_user(
+            username='other-ai-user',
+            email='other-ai-user@example.com',
+            password='pass12345',
+        )
+        insight = AIInsight.objects.create(
+            user=other_user,
+            insight_type=AIInsight.InsightType.DEADLINE_RISK,
+            title='Phân tích của người khác',
+            content='Nội dung',
+        )
+
+        response = self.client.post(reverse('ai_assistant:delete', args=[insight.pk]))
+
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(AIInsight.objects.filter(pk=insight.pk).exists())
+
     def test_generate_insight_runs_inline_without_worker(self):
         config = AIConfiguration.objects.create(user=self.user, provider='openai')
         config.set_api_key('sk-user-key')
@@ -404,6 +449,24 @@ class AIAssistantTests(TestCase):
         insight = AIInsight.objects.filter(user=self.user).latest('created_at')
         self.assertEqual(insight.content, 'phan hoi khong phai json')
         self.assertEqual(insight.source, 'openai')
+
+    def test_generate_insight_with_truncated_json_falls_back_to_rules(self):
+        config = AIConfiguration.objects.create(user=self.user, provider='openai')
+        config.set_api_key('sk-user-key')
+        config.save()
+        message = mock.Mock(content='{"title": "Cảnh báo", "summary": "Bạn có 1 công việc đã')
+        fake_response = mock.Mock(choices=[mock.Mock(message=message)])
+        fake_client = mock.Mock()
+        fake_client.chat.completions.create.return_value = fake_response
+
+        with mock.patch('openai.OpenAI', return_value=fake_client):
+            response = self.client.post(reverse('ai_assistant:generate_insight'))
+
+        self.assertEqual(response.status_code, 302)
+        insight = AIInsight.objects.get(user=self.user)
+        self.assertEqual(insight.source, 'rules')
+        self.assertEqual(insight.details.get('fallback_reason'), 'ai_error')
+        self.assertNotIn('{"title"', insight.content)
 
     def test_daily_summary_without_key_redirects_to_settings(self):
         response = self.client.post(reverse('ai_assistant:daily_summary'))

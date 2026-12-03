@@ -58,7 +58,10 @@
                             <h2 class="insight-card__title">{{ insight.title }}</h2>
                         </div>
                     </div>
-                    <span class="insight-card__date">{{ insight.created_at|date:"H:i - d/m/Y" }}</span>
+                    <div class="insight-card__tools">
+                        <span class="insight-card__date">{{ insight.created_at|date:"H:i - d/m/Y" }}</span>
+                        <a href="{% url 'ai_assistant:delete' insight.pk %}" class="btn btn--danger-ghost btn--sm">Xóa</a>
+                    </div>
                 </div>
 
                 <p class="insight-card__content">{{ insight.content }}</p>

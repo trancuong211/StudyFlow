@@ -295,3 +295,17 @@ def dismiss(request, pk):
     insight.is_dismissed = True
     insight.save(update_fields=['is_dismissed'])
     return redirect('ai_assistant:insights')
+
+
+@login_required
+def delete_insight(request, pk):
+    insight = get_object_or_404(AIInsight, pk=pk, user=request.user)
+    if request.method == 'POST':
+        title = insight.title
+        insight.delete()
+        messages.success(request, f'Đã xóa bản phân tích "{title}".')
+        return redirect('ai_assistant:insights')
+    return render(request, 'shared/delete.html', {
+        'item': f'bản phân tích "{insight.title}"',
+        'back_url': 'ai_assistant:insights',
+    })

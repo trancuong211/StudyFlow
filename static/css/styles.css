@@ -1170,6 +1170,7 @@ html { color-scheme: light; }
 .insight-card__meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); margin-bottom: var(--sp-1); }
 .insight-card__title { font-size: var(--text-base); font-weight: 600; line-height: var(--lh-snug); }
 .insight-card__date { font-size: var(--text-xs); color: var(--text-faint); flex-shrink: 0; margin-top: 2px; }
+.insight-card__tools { display: flex; align-items: center; gap: var(--sp-3); flex-shrink: 0; }
 .insight-card__content { font-size: var(--text-sm); color: var(--text-muted); line-height: var(--lh-normal); margin-top: var(--sp-4); white-space: pre-line; }
 .insight-card__advice {
   display: flex;

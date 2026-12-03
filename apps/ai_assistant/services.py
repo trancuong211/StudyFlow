@@ -291,6 +291,12 @@ class AIServiceBridge:
             return None
 
         data = cls._parse_ai_content(content)
+        if data is None:
+            logger.warning(
+                'AI trả về nội dung JSON không đầy đủ cho user_id=%s, dùng phân tích dự phòng.',
+                user.pk,
+            )
+            return None
         return AIInsight.objects.create(
             user=user,
             insight_type=AIInsight.InsightType.DEADLINE_RISK,
@@ -330,6 +336,12 @@ class AIServiceBridge:
             return None
 
         data = cls._parse_ai_content(content)
+        if data is None:
+            logger.warning(
+                'AI trả về nội dung JSON không đầy đủ cho user_id=%s, dùng tóm tắt dự phòng.',
+                user.pk,
+            )
+            return None
         return AIInsight.objects.create(
             user=user,
             insight_type=AIInsight.InsightType.DAILY_SUMMARY,
@@ -526,22 +538,33 @@ class AIServiceBridge:
 
         start = text.find('{')
         end = text.rfind('}')
-        if start != -1 and end > start:
+        if not text:
+            return None
+        if start != -1:
+            if end <= start:
+                return None
             try:
                 data = json.loads(text[start:end + 1])
             except (ValueError, TypeError):
-                data = {}
+                return None
+            if not isinstance(data, dict):
+                return None
+            if not isinstance(data.get('summary'), str) or not data['summary'].strip():
+                return None
 
-        if not isinstance(data, dict):
-            data = {}
-
-        title = (data.get('title') or 'Phân tích rủi ro deadline từ AI').strip()
-        summary = (data.get('summary') or text or 'AI chưa trả về nội dung.').strip()
-        advice = (data.get('advice') or '').strip()
+        title_value = data.get('title')
+        title = (
+            title_value.strip()
+            if isinstance(title_value, str) and title_value.strip()
+            else 'Phân tích rủi ro deadline từ AI'
+        )
+        summary = data.get('summary', text).strip()
+        advice_value = data.get('advice')
+        advice = advice_value.strip() if isinstance(advice_value, str) else ''
 
         return {
             'title': title[:200],
             'summary': summary,
             'advice': advice,
-            'risk_level': data.get('risk_level'),
+            'risk_level': data.get('risk_level') if isinstance(data.get('risk_level'), str) else None,
         }
