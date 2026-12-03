@@ -99,7 +99,7 @@ Các biến chính trong `.env`:
 | `USE_SQLITE` | `True` để dùng SQLite local; Docker/Render đặt `False`. |
 | `DATABASE_URL` | Chuỗi kết nối PostgreSQL khi không dùng SQLite. |
 | `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` | Redis broker/result backend. |
-| `AI_REQUEST_TIMEOUT` | Thời gian chờ tối đa (giây) cho một lời gọi AI, mặc định 15. |
+| `AI_REQUEST_TIMEOUT` | Thời gian chờ tối đa (giây) cho một lời gọi AI, mặc định 30. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | Cấu hình OAuth Google Calendar. |
 | `EMAIL_*`, `DEFAULT_FROM_EMAIL` | SMTP và người gửi email. |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | Chỉ dùng cho `ai_service/` tùy chọn; Django dùng key người dùng nhập trong UI. |

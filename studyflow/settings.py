@@ -188,7 +188,7 @@ CELERY_TASK_ALWAYS_EAGER = TESTING
 CELERY_TASK_EAGER_PROPAGATES = True
 
 # AI Settings
-AI_REQUEST_TIMEOUT = float(os.getenv('AI_REQUEST_TIMEOUT', '15'))
+AI_REQUEST_TIMEOUT = float(os.getenv('AI_REQUEST_TIMEOUT', '30'))
 
 # HTTPS settings for trusted deployment proxies and secure cookies.
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')

@@ -10,6 +10,8 @@ envVarGroups:
         value: "False"
       - key: PYTHON_VERSION
         value: "3.11.11"
+      - key: AI_REQUEST_TIMEOUT
+        value: "30"
       - key: EMAIL_PORT
         value: "587"
       - key: EMAIL_USE_TLS
