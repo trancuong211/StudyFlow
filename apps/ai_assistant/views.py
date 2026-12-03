@@ -14,7 +14,7 @@ from .forms import AIConfigurationForm
 from .model_catalog import TIER_LABELS, classify_model_tier, detect_key_tier, sort_models
 from .models import AIConfiguration, AIInsight
 from .planning import apply_proposal, risk_cards
-from .services import AIServiceBridge, clean_ai_text, habit_analysis
+from .services import AIServiceBridge, habit_analysis
 from .tasks import generate_daily_summary, generate_deadline_insight
 
 logger = logging.getLogger(__name__)
@@ -91,13 +91,7 @@ def _mark_pending(request, kind):
 @login_required
 def insights_view(request):
     """Trang xem danh sách các thông báo phân tích và cảnh báo của AI."""
-    insights = list(AIInsight.objects.filter(user=request.user, is_dismissed=False)[:50])
-    for insight in insights:
-        insight.content = clean_ai_text(
-            insight.content,
-            fallback='Nội dung phân tích cũ không đọc được. Hãy chạy phân tích mới.',
-        )
-        insight.actionable_advice = clean_ai_text(insight.actionable_advice)
+    insights = AIInsight.objects.filter(user=request.user, is_dismissed=False)[:50]
     selected_task = request.GET.get('task', '')
     selected_task = int(selected_task) if (selected_task.isascii() and selected_task.isdigit()
         and len(selected_task) <= 19 and 0 < int(selected_task) <= 2**63-1) else None
@@ -284,17 +278,4 @@ def dismiss(request, pk):
     insight = get_object_or_404(AIInsight, pk=pk, user=request.user)
     insight.is_dismissed = True
     insight.save(update_fields=['is_dismissed'])
-    return redirect('ai_assistant:insights')
-
-
-@login_required
-@require_POST
-def clear_insights(request):
-    updated = AIInsight.objects.filter(
-        user=request.user, is_dismissed=False
-    ).update(is_dismissed=True)
-    if updated:
-        messages.success(request, f'Đã xóa {updated} cảnh báo.')
-    else:
-        messages.info(request, 'Không có cảnh báo nào để xóa.')
     return redirect('ai_assistant:insights')

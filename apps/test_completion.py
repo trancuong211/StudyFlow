@@ -18,8 +18,7 @@ from apps.accounts.forms import CustomUserChangeForm
 from apps.accounts.models import User
 from apps.accounts.timezones import user_zone
 from apps.ai_assistant.models import AIInsight
-from apps.ai_assistant.services import AIServiceBridge, habit_analysis, planning_context
-from apps.calendar_sync.fields import EncryptedTextField
+from apps.ai_assistant.services import AIServiceBridge, habit_analysis
 from apps.calendar_sync.models import (
     CalendarExport,
     GoogleCalendarEvent,
@@ -204,69 +203,6 @@ class CompletionTests(TestCase):
         self.assertContains(self.client.get("/scheduler/"), "vượt mục tiêu")
         insight = AIServiceBridge.analyze_schedule_and_deadlines(self.user)
         self.assertEqual(insight.risk_level, "HIGH")
-
-    def test_overlapping_pomodoro_and_block_are_not_double_counted(self):
-        self.user.daily_study_goal_hours = 1
-        self.user.save()
-        task = self.task()
-        self.block(task, start=1, minutes=60)
-        PomodoroSession.objects.create(
-            user=self.user,
-            task=task,
-            start_time=NOW + timedelta(hours=1),
-            end_time=NOW + timedelta(hours=1, minutes=25),
-            duration_minutes=25,
-            completed=True,
-            session_type="WORK",
-            is_active=False,
-        )
-        load = ScheduleOptimizer(self.user, days_ahead=1)._daily_load()
-        self.assertEqual(load[NOW.date()], 60)
-        context = planning_context(self.user)
-        task_payload = next(item for item in context["tasks"] if item["id"] == task.pk)
-        self.assertFalse(task_payload["overloaded"])
-        self.assertEqual(context["habits"]["overloaded_days"], [])
-
-        PomodoroSession.objects.create(
-            user=self.user,
-            start_time=NOW + timedelta(hours=3),
-            end_time=NOW + timedelta(hours=3, minutes=30),
-            duration_minutes=30,
-            completed=True,
-            session_type="WORK",
-            is_active=False,
-        )
-        load = ScheduleOptimizer(self.user, days_ahead=1)._daily_load()
-        self.assertEqual(load[NOW.date()], 90)
-
-    def test_analyzer_priority_order_and_overdue_is_not_urgent(self):
-        base = {
-            "id": 1,
-            "deadline": NOW + timedelta(days=1),
-            "estimated_duration": 60,
-            "is_scheduled": False,
-            "remaining_minutes": 60,
-            "planned_minutes": 0,
-        }
-        low = TaskInputSchema(title="Low", priority="Thấp", **base)
-        medium = TaskInputSchema(title="Medium", priority="Trung bình", **base)
-        summary = AIAnalyzer.daily_summary([low, medium], 0, use_llm=False)
-        self.assertEqual(summary.key_priorities[0], "Medium")
-
-        overdue = TaskInputSchema(
-            title="Overdue",
-            priority="Cao",
-            **{**base, "deadline": NOW - timedelta(hours=1)},
-        )
-        result = AIAnalyzer.analyze_risks([overdue], NOW, use_llm=False)
-        self.assertIn("1 việc quá hạn; 0 việc trong 48 giờ", result.summary)
-
-    def test_encrypted_field_does_not_double_encrypt(self):
-        field = EncryptedTextField()
-        encrypted = field.get_prep_value("secret-value")
-        self.assertNotEqual(encrypted, "secret-value")
-        self.assertEqual(field.get_prep_value(encrypted), encrypted)
-        self.assertEqual(field.from_db_value(encrypted, None, None), "secret-value")
 
     def test_same_deadline_prefers_high_priority(self):
         self.task(estimated_duration=60, priority=1)

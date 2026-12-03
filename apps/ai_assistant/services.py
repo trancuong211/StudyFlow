@@ -1,7 +1,6 @@
 import hashlib
 import json
 import logging
-import re
 from collections import defaultdict
 from datetime import UTC, datetime, time, timedelta
 
@@ -57,13 +56,6 @@ def planning_context(user):
     load = optimizer._daily_load()
     cap = user.daily_study_goal_hours*60
     overloaded_days = {day for day, minutes in load.items() if minutes > cap}
-    slots_by_day = defaultdict(list)
-    for start, end in slots:
-        slots_by_day[start.astimezone(optimizer.zone).date()].append((start, end))
-    full_slot_minutes = {
-        day: sum(int((end - start).total_seconds() / 60) for start, end in day_slots)
-        for day, day_slots in slots_by_day.items()
-    }
     overloaded_tasks = set()
     for block in ScheduleBlock.objects.filter(user=user, start_time__lt=optimizer.window_end,
                                                end_time__gt=now, task__isnull=False):
@@ -82,20 +74,10 @@ def planning_context(user):
         planned = planned_by_task.get(task.pk, 0)
         if task.deadline > now:
             cumulative += max(0, remaining-planned)
-        capacity = 0
-        if task.deadline <= optimizer.window_end:
-            deadline_date = task.deadline.astimezone(optimizer.zone).date()
-            for day, day_slots in slots_by_day.items():
-                if day < deadline_date:
-                    minutes = full_slot_minutes[day]
-                elif day == deadline_date:
-                    minutes = sum(
-                        max(0, int((min(end, task.deadline) - start).total_seconds() / 60))
-                        for start, end in day_slots
-                    )
-                else:
-                    continue
-                capacity += min(minutes, max(0, cap-load[day]))
+        per_day = defaultdict(int)
+        for a, b in slots:
+            per_day[a.astimezone(optimizer.zone).date()] += max(0, int((min(b, task.deadline)-a).total_seconds()/60))
+        capacity = sum(min(minutes, max(0, cap-load[day])) for day, minutes in per_day.items())
         tasks.append({'id': task.pk, 'title': task.title, 'deadline': task.deadline.isoformat(),
             'priority': task.get_priority_display(), 'estimated_duration': task.estimated_duration,
             'is_scheduled': planned >= remaining, 'remaining_minutes': remaining, 'planned_minutes': planned,
@@ -115,67 +97,6 @@ def _task_payload(task, zone, scheduled_today):
         'estimated_duration': task.estimated_duration,
         'is_scheduled': scheduled_today,
     }
-
-
-def _strip_code_fences(text):
-    text = (text or '').strip()
-    if '```' not in text:
-        return text
-    return re.sub(r'```[a-zA-Z0-9_+-]*', '', text).replace('```', '').strip()
-
-
-def _load_json_object(text):
-    start = text.find('{')
-    end = text.rfind('}')
-    if start == -1 or end <= start:
-        return None
-    candidate = text[start:end + 1]
-    for strict in (True, False):
-        try:
-            data = json.loads(candidate, strict=strict)
-        except (ValueError, TypeError):
-            continue
-        if isinstance(data, dict):
-            return data
-    return None
-
-
-def _looks_like_json(text):
-    stripped = text.lstrip()
-    return stripped.startswith('{') or '"summary"' in text
-
-
-def _extract_json_field(text, key):
-    match = re.search(
-        r'"%s"\s*:\s*"((?:[^"\\]|\\.)*)"' % re.escape(key),
-        text,
-        re.DOTALL,
-    )
-    if not match:
-        return ''
-    raw = match.group(1)
-    try:
-        return json.loads('"%s"' % raw, strict=False)
-    except (ValueError, TypeError):
-        return raw
-
-
-def clean_ai_text(text, fallback=''):
-    """Biến phản hồi AI (JSON, code fence) thành nội dung đọc được."""
-    raw = _strip_code_fences(text)
-    if not raw:
-        return fallback
-    data = _load_json_object(raw)
-    if isinstance(data, dict):
-        for key in ('summary', 'advice', 'title'):
-            value = data.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        return fallback
-    if _looks_like_json(raw):
-        summary = _extract_json_field(raw, 'summary').strip()
-        return summary or fallback
-    return raw
 
 
 class AIServiceBridge:
@@ -484,20 +405,21 @@ class AIServiceBridge:
 
     @staticmethod
     def _parse_ai_content(content, default_title='Phân tích rủi ro deadline từ AI'):
-        text = _strip_code_fences(content)
+        text = (content or '').strip()
         if not text:
             raise ValueError('AI chưa trả về nội dung.')
+        data = None
 
-        data = _load_json_object(text)
-        if not isinstance(data, dict) and _looks_like_json(text):
-            data = {
-                key: _extract_json_field(text, key)
-                for key in ('title', 'summary', 'advice', 'risk_level')
-            }
+        start = text.find('{')
+        end = text.rfind('}')
+        if start != -1 and end > start:
+            try:
+                data = json.loads(text[start:end + 1])
+            except (ValueError, TypeError):
+                pass
 
         if not isinstance(data, dict):
             return {'title': default_title, 'summary': text, 'advice': '', 'risk_level': None}
-
         summary = data.get('summary')
         if not isinstance(summary, str) or not summary.strip():
             raise ValueError('Nội dung tóm tắt do AI trả về không hợp lệ.')
