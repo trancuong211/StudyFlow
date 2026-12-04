@@ -37,7 +37,13 @@ def _client_config():
 
 
 def _redirect_uri():
-    return os.getenv('GOOGLE_REDIRECT_URI', DEFAULT_REDIRECT_URI)
+    configured_uri = os.getenv('GOOGLE_REDIRECT_URI')
+    if configured_uri:
+        return configured_uri
+    render_hostname = os.getenv('RENDER_EXTERNAL_HOSTNAME')
+    if render_hostname:
+        return f'https://{render_hostname}/calendar/oauth2callback/'
+    return DEFAULT_REDIRECT_URI
 
 
 @login_required

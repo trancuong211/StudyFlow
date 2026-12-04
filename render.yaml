@@ -43,6 +43,12 @@ services:
           { name: studyflow-redis, type: keyvalue, property: connectionString }
       - key: SITE_URL
         sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
       - key: EMAIL_HOST
         sync: false
       - key: EMAIL_HOST_USER
