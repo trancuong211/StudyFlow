@@ -12,6 +12,14 @@ envVarGroups:
         value: "3.11.11"
       - key: AI_REQUEST_TIMEOUT
         value: "30"
+      - key: AI_CONNECT_TIMEOUT
+        value: "5"
+      - key: AI_CHAT_BUDGET
+        value: "25"
+      - key: AI_FIRST_TOKEN_TIMEOUT
+        value: "10"
+      - key: AI_MAX_OUTPUT_TOKENS
+        value: "400"
       - key: EMAIL_PORT
         value: "587"
       - key: EMAIL_USE_TLS

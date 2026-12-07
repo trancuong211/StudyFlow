@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import datetime, timedelta
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -10,10 +11,11 @@ from django.shortcuts import render, get_object_or_404, redirect
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 from apps.tasks.models import Task
+from apps.accounts.timezones import user_zone
 from apps.calendar_sync.models import GoogleCalendarEvent
-from .models import ScheduleBlock, BusyPeriod
-from .ics import build_calendar
-from .forms import BusyPeriodForm, BlockForm
+from .models import ScheduleBlock, BusyPeriod, BusyPeriodSkip
+from .ics import build_calendar, parse_ics_events
+from .forms import BusyPeriodForm, BlockForm, IcsImportForm
 from .availability import recurring_intervals, busy_intervals
 from .progress import (
     focus_minutes_map,
@@ -22,6 +24,20 @@ from .progress import (
     remaining_minutes,
 )
 from .engine.optimizer import ScheduleOptimizer
+from .undo import has_snapshot, restore_snapshot
+
+logger = logging.getLogger(__name__)
+
+
+def auto_reschedule(user):
+    """Chạy lại lập lịch nếu người dùng bật tự động. Trả về số block mới hoặc None."""
+    if not user.auto_reschedule:
+        return None
+    try:
+        return len(ScheduleOptimizer(user).run())
+    except Exception:
+        logger.exception('Tự động lập lại lịch thất bại cho user_id=%s', user.pk)
+        return None
 
 
 def _parse_datetime(value):
@@ -56,7 +72,11 @@ def calendar_view(request):
                 reason = 'Chưa có đủ khung học trước deadline'
             report.append({'task_id': task.pk, 'title': task.title,
                            'missing_minutes': missing, 'reason': reason})
-    return render(request, 'scheduler/calendar.html', {'schedule_report': report, 'overloaded_days': overloaded_days})
+    return render(request, 'scheduler/calendar.html', {
+        'schedule_report': report,
+        'overloaded_days': overloaded_days,
+        'has_undo': has_snapshot(request.user),
+    })
 
 
 @login_required
@@ -106,6 +126,42 @@ def api_events(request):
 @login_required
 @require_POST
 @transaction.atomic
+def api_create_block(request):
+    get_user_model().objects.select_for_update().get(pk=request.user.pk)
+    try:
+        data = json.loads(request.body)
+        if not isinstance(data, dict):
+            raise ValueError
+        start = _parse_datetime(data['start'])
+        end = _parse_datetime(data['end'])
+        title = (data.get('title') or 'Khung học').strip()[:200] or 'Khung học'
+        task = None
+        if data.get('task_id'):
+            task = Task.objects.filter(user=request.user, pk=data['task_id']).first()
+            if task is None:
+                raise ValueError
+        block = ScheduleBlock(
+            user=request.user,
+            task=task,
+            title=title,
+            start_time=start,
+            end_time=end,
+            is_locked=True,
+        )
+        block.full_clean()
+        block.save()
+        if task:
+            refresh_scheduled(task)
+        return JsonResponse({'status': 'success', 'id': block.pk})
+    except ValidationError as exc:
+        return JsonResponse({'status': 'error', 'message': ' '.join(exc.messages)}, status=400)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return JsonResponse({'status': 'error', 'message': 'Dữ liệu thời gian không hợp lệ.'}, status=400)
+
+
+@login_required
+@require_POST
+@transaction.atomic
 def api_update_block(request, pk):
     get_user_model().objects.select_for_update().get(pk=request.user.pk)
     block = get_object_or_404(ScheduleBlock.objects.select_related('task'), pk=pk, user=request.user)
@@ -146,15 +202,119 @@ def api_toggle_lock(request, pk):
 def trigger_auto_schedule(request):
     optimizer = ScheduleOptimizer(request.user)
     created = optimizer.run()
-    messages.success(request, f'Đã xếp {len(created)} khung học trong 7 ngày tới.')
+    messages.success(
+        request,
+        f'Đã xếp {len(created)} khung học trong {optimizer.days_ahead} ngày tới.',
+    )
     if optimizer.report:
         messages.warning(request, f'{len(optimizer.report)} công việc chưa đủ thời gian. Xem chi tiết bên dưới lịch.')
     return redirect('scheduler:calendar')
 
 
 @login_required
+@require_POST
+def preview_schedule(request):
+    optimizer = ScheduleOptimizer(request.user)
+    proposals, report = optimizer.preview()
+    proposals.sort(key=lambda item: item['start_time'])
+    return render(request, 'scheduler/preview.html', {
+        'proposals': proposals,
+        'schedule_report': report,
+        'days_ahead': optimizer.days_ahead,
+        'block_minutes': optimizer.block_minutes,
+        'break_minutes': optimizer.break_minutes,
+    })
+
+
+@login_required
+@require_POST
+def undo_schedule(request):
+    restored = restore_snapshot(request.user)
+    if restored is None:
+        messages.warning(request, 'Không có lần xếp lịch nào để hoàn tác.')
+    else:
+        messages.success(request, f'Đã hoàn tác và khôi phục {restored} khung học trước đó.')
+    return redirect('scheduler:calendar')
+
+
+@login_required
+@require_POST
+def reschedule_missed(request):
+    """Xoá các khung tự động đã lỡ rồi lập lại lịch từ hiện tại."""
+    now = timezone.now()
+    missed = ScheduleBlock.objects.filter(
+        user=request.user,
+        is_auto_generated=True,
+        is_locked=False,
+        end_time__lte=now,
+    ).delete()[0]
+    created = ScheduleOptimizer(request.user).run()
+    messages.success(
+        request,
+        f'Đã dời {missed} khung đã lỡ và tạo {len(created)} khung học mới.',
+    )
+    return redirect('scheduler:calendar')
+
+
+@login_required
 def busy_list(request):
-    return render(request, 'scheduler/busy_list.html', {'periods': BusyPeriod.objects.filter(user=request.user)})
+    return render(request, 'scheduler/busy_list.html', {
+        'periods': BusyPeriod.objects.filter(user=request.user).prefetch_related('skips'),
+    })
+
+
+@login_required
+@require_POST
+def busy_skip(request, pk):
+    period = get_object_or_404(BusyPeriod, pk=pk, user=request.user)
+    if not period.repeats_weekly:
+        messages.warning(request, 'Chỉ bỏ qua được một lần của lịch lặp hằng tuần.')
+        return redirect('scheduler:busy_list')
+    try:
+        day = datetime.strptime((request.POST.get('occurrence_date') or '').strip(), '%Y-%m-%d').date()
+    except ValueError:
+        messages.error(request, 'Ngày bỏ qua không hợp lệ.')
+        return redirect('scheduler:busy_list')
+    _, created = BusyPeriodSkip.objects.get_or_create(period=period, occurrence_date=day)
+    if created:
+        auto_reschedule(request.user)
+        messages.success(request, f'Đã bỏ qua lần lặp ngày {day:%d/%m/%Y}.')
+    else:
+        messages.info(request, 'Lần lặp này đã được bỏ qua trước đó.')
+    return redirect('scheduler:busy_list')
+
+
+@login_required
+def busy_import_ics(request):
+    form = IcsImportForm(request.POST or None, request.FILES or None)
+    if request.method == 'POST' and form.is_valid():
+        try:
+            content = form.cleaned_data['file'].read().decode('utf-8', errors='replace')
+            events = parse_ics_events(content, user_zone(request.user))
+        except Exception:
+            logger.exception('Không đọc được tệp ICS cho user_id=%s', request.user.pk)
+            messages.error(request, 'Không đọc được tệp ICS. Hãy kiểm tra định dạng tệp.')
+        else:
+            created = [
+                BusyPeriod(
+                    user=request.user,
+                    title=item['title'],
+                    start_time=item['start_time'],
+                    end_time=item['end_time'],
+                )
+                for item in events
+            ]
+            if created:
+                BusyPeriod.objects.bulk_create(created)
+                auto_reschedule(request.user)
+            messages.success(request, f'Đã nhập {len(created)} lịch bận từ tệp ICS.')
+            return redirect('scheduler:busy_list')
+    return render(request, 'shared/form.html', {
+        'form': form,
+        'title': 'Nhập lịch bận từ tệp ICS',
+        'back_url': 'scheduler:busy_list',
+        'multipart': True,
+    })
 
 
 @login_required
@@ -165,7 +325,11 @@ def busy_edit(request, pk=None):
     form = BusyPeriodForm(request.POST if request.method == 'POST' else None, instance=item, user=request.user)
     if request.method == 'POST' and form.is_valid():
         form.save()
-        messages.success(request, 'Đã lưu lịch bận. Bạn có thể chạy lại lập lịch để cập nhật kế hoạch.')
+        rescheduled = auto_reschedule(request.user)
+        if rescheduled is None:
+            messages.success(request, 'Đã lưu lịch bận. Bạn có thể chạy lại lập lịch để cập nhật kế hoạch.')
+        else:
+            messages.success(request, f'Đã lưu lịch bận và tự động xếp lại {rescheduled} khung học.')
         return redirect('scheduler:busy_list')
     return render(request, 'shared/form.html', {'form': form, 'title': 'Chỉnh lịch bận' if pk else 'Thêm lịch bận / ca làm', 'back_url': 'scheduler:busy_list'})
 
@@ -199,6 +363,8 @@ def item_delete(request, pk, kind):
             item.delete()
             if task:
                 refresh_scheduled(task)
+        if kind == 'busy':
+            auto_reschedule(request.user)
         messages.success(request, 'Đã xóa mục lịch.')
         return redirect(back)
     return render(request, 'shared/delete.html', {'item': item, 'back_url': back})

@@ -1,3 +1,4 @@
+import json
 import logging
 from datetime import datetime, timedelta
 
@@ -6,21 +7,26 @@ from celery import current_app
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.http import JsonResponse
+from django.http import JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
+from kombu.exceptions import OperationalError as BrokerConnectionError
 
 from .forms import AIConfigurationForm
+from .history import history_block, recent_messages, record_message
 from .model_catalog import TIER_LABELS, classify_model_tier, detect_key_tier, sort_models
-from .models import AIConfiguration, AIInsight
-from .services import habit_analysis
+from .models import AIConfiguration, AIInsight, ChatMessage
+from .services import AIServiceBridge, habit_analysis
 from .tasks import generate_daily_summary, generate_deadline_insight
 
 logger = logging.getLogger(__name__)
 
 OPENAI_DEFAULT_BASE = 'https://api.openai.com/v1'
 ANTHROPIC_DEFAULT_BASE = 'https://api.anthropic.com'
+
+# Số việc mỗi loại được liệt kê trong prompt chat (quá hạn + sắp tới).
+CHAT_LISTED_TASKS = 5
 
 
 def _extract_model_list(payload):
@@ -94,6 +100,9 @@ def _run_inline_without_worker(task, user_id):
 
     try:
         workers = current_app.control.ping(timeout=1)
+    except (BrokerConnectionError, OSError):
+        logger.warning('Không kết nối được broker Celery; chạy phân tích AI trực tiếp.')
+        workers = []
     except Exception:
         logger.warning('Không kiểm tra được Celery worker; chạy phân tích AI trực tiếp.', exc_info=True)
         workers = []
@@ -196,7 +205,35 @@ def ai_settings(request):
     else:
         form = AIConfigurationForm(instance=config)
 
-    return render(request, 'ai_assistant/settings.html', {'form': form, 'config': config})
+    catalog = []
+    tier_by_id = {}
+    for item in config.model_catalog or []:
+        model_id = (item or {}).get('id')
+        if not model_id:
+            continue
+        tier = (item or {}).get('tier') or 'unknown'
+        tier_by_id[model_id] = tier
+        catalog.append({
+            'id': model_id,
+            'tier': tier,
+            'tier_label': TIER_LABELS.get(tier, TIER_LABELS.get('unknown', 'Không rõ')),
+        })
+
+    initial_fallbacks = []
+    for model_id in config.fallback_models or []:
+        tier = tier_by_id.get(model_id, 'unknown')
+        initial_fallbacks.append({
+            'id': model_id,
+            'tier': tier,
+            'tier_label': TIER_LABELS.get(tier, TIER_LABELS.get('unknown', 'Không rõ')),
+        })
+
+    return render(request, 'ai_assistant/settings.html', {
+        'form': form,
+        'config': config,
+        'model_catalog': catalog,
+        'initial_fallbacks': initial_fallbacks,
+    })
 
 @login_required
 @require_POST
@@ -261,6 +298,11 @@ def ai_models(request):
 
     models = sort_models(models)
     key_tier = detect_key_tier(provider, base_url, api_key, http_get=requests.get)
+    config = AIConfiguration.objects.filter(user=request.user).first()
+    if config is not None:
+        config.key_tier = key_tier['tier']
+        config.model_catalog = [{'id': m['id'], 'tier': m['tier']} for m in models]
+        config.save(update_fields=['key_tier', 'model_catalog'])
     return JsonResponse({
         'models': models,
         'count': len(models),
@@ -309,3 +351,193 @@ def delete_insight(request, pk):
         'item': f'bản phân tích "{insight.title}"',
         'back_url': 'ai_assistant:insights',
     })
+
+
+def _format_chat_delta(delta):
+    minutes = max(0, int(delta.total_seconds() // 60))
+    days, remainder = divmod(minutes, 1440)
+    hours, minutes = divmod(remainder, 60)
+    parts = []
+    if days:
+        parts.append(f'{days} ngày')
+    if hours:
+        parts.append(f'{hours} giờ')
+    if minutes and not days:
+        parts.append(f'{minutes} phút')
+    return ' '.join(parts) or '0 phút'
+
+
+def _chat_task_context(user, now):
+    """Ngữ cảnh công việc cho chat.
+
+    Chỉ liệt kê vài việc mỗi loại: danh sách dài vừa tốn token đầu vào vừa khiến
+    model kể lể hết từng việc, làm câu trả lời dài và chậm. Tổng số thật vẫn được
+    báo ở phần đầu để model không hiểu sai quy mô.
+    """
+    tasks = user.tasks.filter(status__in=['TODO', 'IN_PROGRESS'])
+    overdue_qs = tasks.filter(deadline__lt=now).order_by('deadline')
+    upcoming_qs = tasks.filter(deadline__gte=now).order_by('deadline')
+    overdue_count = overdue_qs.count()
+    total = tasks.count()
+    lines = [
+        f'- [QUÁ HẠN {_format_chat_delta(now - task.deadline)}] {task.title}'
+        f' | hạn {timezone.localtime(task.deadline):%d/%m/%Y %H:%M}'
+        f' | ưu tiên {task.get_priority_display()} | {task.get_status_display()}'
+        for task in overdue_qs[:CHAT_LISTED_TASKS]
+    ]
+    lines.extend(
+        f'- [còn {_format_chat_delta(task.deadline - now)}] {task.title}'
+        f' | hạn {timezone.localtime(task.deadline):%d/%m/%Y %H:%M}'
+        f' | ưu tiên {task.get_priority_display()} | {task.get_status_display()}'
+        for task in upcoming_qs[:CHAT_LISTED_TASKS]
+    )
+    header = (
+        f'Thời điểm hiện tại: {now:%d/%m/%Y %H:%M} ({timezone.get_current_timezone_name()}).\n'
+        f'Tổng công việc đang mở: {total}; trong đó quá hạn: {overdue_count}.'
+    )
+    if len(lines) < total:
+        header += f' (chỉ liệt kê {len(lines)} việc gần nhất)'
+    return header + '\n' + ('\n'.join(lines) or '- (không có công việc đang mở)')
+
+
+@login_required
+def chat_view(request):
+    config = AIServiceBridge._get_user_config(request.user)
+    return render(request, 'ai_assistant/chat.html', {
+        'ai_ready': bool(config and config.has_api_key),
+        'chat_messages': recent_messages(request.user),
+    })
+
+
+@login_required
+@require_POST
+def chat_message(request):
+    message, config, error = _chat_preflight(request)
+    if error is not None:
+        return error
+    # Prompt dựng trước khi ghi câu hỏi, nếu không câu hỏi lặp lại trong lịch sử.
+    prompt = _chat_prompt(request.user, message)
+    record_message(request.user, ChatMessage.Role.USER, message)
+
+    def parse(content):
+        text = (content or '').strip()
+        return {'reply': text[:4000]} if text else None
+
+    try:
+        data, _ = AIServiceBridge._call_provider(
+            config, config.get_api_key(), prompt, parse,
+            budget=settings.AI_CHAT_BUDGET,
+        )
+    except Exception as exc:
+        reason = AIServiceBridge._classify_error(exc)
+        logger.exception(
+            'Chat AI thất bại cho user_id=%s (reason=%s)', request.user.pk, reason
+        )
+        return JsonResponse({
+            'status': 'error',
+            'message': AIServiceBridge.failure_message(
+                reason, config.get_model_name()
+            ),
+        }, status=502)
+    record_message(request.user, ChatMessage.Role.ASSISTANT, data['reply'])
+    return JsonResponse({'status': 'success', 'reply': data['reply']})
+
+
+@login_required
+@require_POST
+def chat_stream(request):
+    """Trả lời chat dạng SSE: đẩy từng đoạn chữ ngay khi model sinh ra."""
+    message, config, error = _chat_preflight(request)
+    if error is not None:
+        return error
+    # Prompt dựng trước khi ghi câu hỏi, nếu không câu hỏi lặp lại trong lịch sử.
+    prompt = _chat_prompt(request.user, message)
+    record_message(request.user, ChatMessage.Role.USER, message)
+    user = request.user
+
+    def event_stream():
+        parts = []
+        try:
+            for delta in AIServiceBridge.stream_chat(
+                config,
+                config.get_api_key(),
+                prompt,
+                budget=settings.AI_CHAT_BUDGET,
+            ):
+                parts.append(delta)
+                yield 'data: ' + json.dumps(
+                    {'delta': delta}, ensure_ascii=False
+                ) + '\n\n'
+        except Exception as exc:
+            reason = AIServiceBridge._classify_error(exc)
+            logger.exception(
+                'Chat stream thất bại cho user_id=%s (reason=%s)',
+                user.pk, reason,
+            )
+            # Giữ lại phần chữ người dùng đã đọc, để lần sau mở trang khớp với
+            # những gì họ từng thấy.
+            if parts:
+                record_message(user, ChatMessage.Role.ASSISTANT, ''.join(parts))
+            yield 'event: error\ndata: ' + json.dumps({
+                'message': AIServiceBridge.failure_message(
+                    reason, config.get_model_name()
+                ),
+            }, ensure_ascii=False) + '\n\n'
+            return
+        record_message(user, ChatMessage.Role.ASSISTANT, ''.join(parts))
+        yield 'event: done\ndata: {}\n\n'
+
+    response = StreamingHttpResponse(
+        event_stream(), content_type='text/event-stream; charset=utf-8'
+    )
+    response['Cache-Control'] = 'no-cache'
+    # Render/nginx không được gom response lại, nếu không stream mất tác dụng.
+    response['X-Accel-Buffering'] = 'no'
+    return response
+
+
+@login_required
+@require_POST
+def chat_clear(request):
+    """Xoá toàn bộ lịch sử chat của chính người dùng hiện tại."""
+    ChatMessage.objects.filter(user=request.user).delete()
+    return JsonResponse({'status': 'success'})
+
+
+def _chat_preflight(request):
+    """Đọc message + cấu hình AI cho cả hai endpoint chat.
+
+    Trả (message, config, None) khi hợp lệ, hoặc (message, None, JsonResponse 400).
+    """
+    try:
+        payload = json.loads(request.body or b'{}')
+    except (ValueError, TypeError):
+        payload = {}
+    message = (payload.get('message') or request.POST.get('message') or '').strip()
+    if not message:
+        return '', None, JsonResponse(
+            {'status': 'error', 'message': 'Hãy nhập câu hỏi.'}, status=400
+        )
+    config = AIServiceBridge._get_user_config(request.user)
+    if config is None or not config.has_api_key:
+        return message, None, JsonResponse({
+            'status': 'error',
+            'message': 'Cần cấu hình API key trong Cài đặt AI để dùng chat.',
+            'needs_config': True,
+        }, status=400)
+    return message[:2000], config, None
+
+
+def _chat_prompt(user, message):
+    now = timezone.localtime()
+    return (
+        'Bạn là trợ lý học tập StudyFlow, trả lời ngắn gọn bằng tiếng Việt '
+        '(tối đa khoảng 120 từ, tối đa 5 gạch đầu dòng), '
+        'không tự bịa lịch học. Chỉ dựa vào dữ liệu công việc bên dưới; '
+        'nếu có mục [QUÁ HẠN] thì phải nói rõ là có việc quá hạn, '
+        'không được trả lời là không có.\n'
+        + _chat_task_context(user, now)
+        + '\n'
+        + history_block(user)
+        + f'Câu hỏi: {message}'
+    )

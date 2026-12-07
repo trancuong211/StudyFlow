@@ -16,6 +16,33 @@
         </a>
     </div>
 
+    <form method="get" class="card filter-form">
+        <div class="field field--auto">
+            <label for="course-status" class="field__label">Trạng thái</label>
+            <select id="course-status" name="status" class="select">
+                <option value="">Tất cả</option>
+                <option value="active" {% if status == 'active' %}selected{% endif %}>Đang học</option>
+                <option value="archived" {% if status == 'archived' %}selected{% endif %}>Đã lưu trữ</option>
+            </select>
+        </div>
+        <div class="field field--auto">
+            <label for="course-semester" class="field__label">Học kỳ</label>
+            <select id="course-semester" name="semester" class="select">
+                <option value="">Tất cả học kỳ</option>
+                {% for item in semesters %}
+                <option value="{{ item }}" {% if semester == item %}selected{% endif %}>{{ item }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <button class="btn btn--secondary" type="submit">Lọc</button>
+    </form>
+
+    {% if gpa %}
+    <div class="card card--pad-lg">
+        <p class="page-head__sub">GPA tạm tính: <strong>{{ gpa.gpa10 }}/10</strong> · <strong>{{ gpa.gpa4 }}/4</strong> trên {{ gpa.credits }} tín chỉ.</p>
+    </div>
+    {% endif %}
+
     <div class="course-grid">
         {% for course in courses %}
         <article class="course-card">
@@ -31,7 +58,7 @@
                         </div>
                         <h3 class="course-card__title">{{ course.name }}</h3>
                     </div>
-                    <span class="badge">{{ course.credits }} TC</span>
+                    <span class="badge">{% if course.is_active %}{{ course.credits }} TC{% else %}Đã lưu trữ{% endif %}</span>
                 </div>
 
                 <div class="course-card__meta">
@@ -52,6 +79,13 @@
                 <div class="course-card__foot">
                     <span class="text-xs text-faint">{{ course.tasks.count }} công việc</span>
                     <div class="course-card__actions">
+                        <a href="{% url 'courses:detail' course.id %}" class="btn btn--secondary btn--sm">Chi tiết</a>
+                        <form method="post" action="{% url 'courses:toggle_active' course.id %}">
+                            {% csrf_token %}
+                            <button class="btn btn--secondary btn--sm" type="submit">
+                                {% if course.is_active %}Lưu trữ{% else %}Mở lại{% endif %}
+                            </button>
+                        </form>
                         <a href="{% url 'courses:edit' course.id %}" class="btn btn--secondary btn--sm">Sửa</a>
                         <a href="{% url 'courses:delete' course.id %}" class="btn btn--danger-ghost btn--sm">Xóa</a>
                     </div>

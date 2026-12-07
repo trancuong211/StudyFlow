@@ -1,0 +1,88 @@
+{% extends 'base.html' %}
+
+{% block title %}Thống kê học tập – StudyFlow{% endblock %}
+
+{% block content %}
+<div class="page-stack">
+    <div class="page-head page-head--row">
+        <div>
+            <h1>Thống kê học tập</h1>
+            <p class="page-head__sub">Tổng {{ total_minutes }} phút trong 6 tháng gần nhất, tính cả Pomodoro và giờ ghi tay.</p>
+        </div>
+        <div class="page-head__actions">
+            <a class="btn btn--secondary btn--sm" href="{% url 'pomodoro:study_logs' %}">Giờ học đã ghi</a>
+            <a class="btn btn--primary btn--sm" href="{% url 'dashboard:index' %}">Về tổng quan</a>
+        </div>
+    </div>
+
+    <div class="stat-strip">
+        <div class="card card--primary">
+            <div class="stat">
+                <div class="stat__label">Tỷ lệ hoàn thành</div>
+                <div class="stat__value">{{ completion_rate }}%</div>
+                <div class="stat__hint">{{ completed_count }}/{{ total_tasks }} công việc</div>
+            </div>
+        </div>
+        <div class="card">
+            <div class="stat">
+                <div class="stat__label">Hoàn thành đúng hạn</div>
+                <div class="stat__value">{{ on_time_rate }}%</div>
+                <div class="stat__hint">{{ on_time_count }} công việc đúng deadline</div>
+            </div>
+        </div>
+        <div class="card">
+            <div class="stat">
+                <div class="stat__label">Đang có lịch</div>
+                <div class="stat__value">{{ scheduled_count }}</div>
+                <div class="stat__hint">công việc đã xếp đủ khung</div>
+            </div>
+        </div>
+    </div>
+
+    <section class="card card--pad-lg">
+        <div class="card__head">
+            <h2 class="card__title">Phút học theo tháng</h2>
+            <span class="badge">6 tháng</span>
+        </div>
+        <div class="week-chart" aria-label="Phút học theo tháng">
+            {% for row in month_rows %}
+            <div class="week-chart__day">
+                <span class="week-chart__value">{{ row.minutes }}p</span>
+                <div class="week-chart__track">
+                    <div class="week-chart__bar" style="height:{{ row.percent }}%"></div>
+                </div>
+                <span class="week-chart__label">{{ row.label }}</span>
+            </div>
+            {% endfor %}
+        </div>
+    </section>
+
+    <section class="card card--pad-lg">
+        <div class="card__head">
+            <h2 class="card__title">Phút học theo môn</h2>
+            <span class="badge">Tất cả thời gian</span>
+        </div>
+        {% for item in courses %}
+        <div class="schedule-row">
+            <div class="schedule-row__body">
+                <div class="schedule-row__title">
+                    <span class="course-dot" style="background:{{ item.color }}"></span>
+                    {{ item.name }}
+                </div>
+                <div class="schedule-row__meta">{{ item.minutes }} phút</div>
+            </div>
+            <div style="flex:1; max-width:260px;">
+                <div class="week-chart__track">
+                    <div class="week-chart__bar" style="height:12px; width:{{ item.percent }}%"></div>
+                </div>
+            </div>
+        </div>
+        {% empty %}
+        <div class="empty">
+            <p class="empty__title">Chưa có dữ liệu theo môn</p>
+            <p class="empty__text">Gắn Pomodoro hoặc giờ học ghi tay với môn học để xem thống kê.</p>
+        </div>
+        {% endfor %}
+    </section>
+</div>
+{% endblock %}

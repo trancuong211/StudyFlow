@@ -1,5 +1,4 @@
 import hashlib
-import time
 
 from django.conf import settings
 from django.core.cache import cache
@@ -15,6 +14,25 @@ def _client_ip(request):
     return request.META.get("REMOTE_ADDR", "")
 
 
+LIMITS = [
+    ("/accounts/register/verify/", (20, 600)),
+    ("/accounts/register/resend/", (5, 600)),
+    ("/accounts/login/", (20, 300)),
+    ("/accounts/register/", (10, 600)),
+    ("/accounts/password/reset/", (5, 600)),
+    ("/ai/analyze/", (10, 3600)),
+    ("/ai/summary/", (10, 3600)),
+    ("/ai/models/", (20, 3600)),
+]
+
+
+def _limit_rule(path):
+    for prefix, rule in LIMITS:
+        if path.startswith(prefix):
+            return rule
+    return None
+
+
 class AuthenticationRateLimitMiddleware:
     """Shared Redis fixed-window limits; disabled by default in local development."""
 
@@ -22,12 +40,7 @@ class AuthenticationRateLimitMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        limits = {
-            "/accounts/login/": (20, 300),
-            "/accounts/register/": (10, 600),
-            "/accounts/password/reset/": (5, 600),
-        }
-        rule = limits.get(request.path)
+        rule = _limit_rule(request.path)
         if settings.AUTH_RATE_LIMIT_ENABLED and request.method == "POST" and rule:
             limit, window = rule
             account = (
@@ -37,17 +50,21 @@ class AuthenticationRateLimitMiddleware:
             ).casefold()
             identity = _client_ip(request) + ":" + account
             digest = hashlib.sha256(identity.encode()).hexdigest()
-            key = f"auth-limit:{request.path}:{int(time.time() // window)}:{digest}"
+            key = f"auth-limit:{request.path}:{digest}"
             try:
                 cache.add(key, 0, timeout=window)
-                attempts = cache.incr(key)
+                try:
+                    attempts = cache.incr(key)
+                except ValueError:
+                    cache.set(key, 1, timeout=window)
+                    attempts = 1
             except Exception:
                 return HttpResponse(
                     "Tạm thời không thể đăng nhập. Vui lòng thử lại sau.", status=503
                 )
             if attempts > limit:
                 response = HttpResponse(
-                    "Bạn đã thử quá nhiều lần. Vui lòng chờ vài phút rồi thử lại.",
+                    "Bạn đã thao tác quá nhiều lần. Vui lòng chờ vài phút rồi thử lại.",
                     status=429,
                 )
                 response["Retry-After"] = str(window)

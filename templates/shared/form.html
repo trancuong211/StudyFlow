@@ -5,7 +5,7 @@
 {% block content %}
 <div class="page-stack">
     <div>
-        <a class="back-link" href="{% url back_url %}">
+        <a class="back-link" href="{% if back_href %}{{ back_href }}{% else %}{% url back_url %}{% endif %}">
             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path></svg>
             Quay lại
         </a>
@@ -36,7 +36,7 @@
 
         <div class="form-actions">
             <button class="btn btn--primary" type="submit">Lưu thay đổi</button>
-            <a class="btn btn--secondary" href="{% url back_url %}">Hủy</a>
+            <a class="btn btn--secondary" href="{% if back_href %}{{ back_href }}{% else %}{% url back_url %}{% endif %}">Hủy</a>
             {% if delete_url %}
             <a class="link-danger push-right" href="{{ delete_url }}">Xóa khung học</a>
             {% endif %}

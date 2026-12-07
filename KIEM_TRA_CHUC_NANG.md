@@ -1,6 +1,8 @@
 # StudyFlow — Kiểm tra lại chức năng và các lỗi đã sửa
 
-Ngày: 04/10/2026. Nhánh: `dev`. Thay đổi chưa commit/push.
+Ngày gốc: 04/10/2026. Cập nhật: 05/12/2026. Nhánh: `dev`.
+
+> Cập nhật 05/12/2026: xem thêm `BAO_CAO_KIEM_TRA_STUDYFLOW.md`. Đợt này bổ sung cấu hình tham số lập lịch, xếp lịch có trọng số ưu tiên/độ khó, tự lập lại lịch định kỳ và khi dữ liệu nền đổi, xem trước/hoàn tác/dời khung đã lỡ, ghi giờ học thủ công và trang thống kê. Số test hiện khoảng 180 (Django + FastAPI), không còn là 98.
 
 ## Kết luận và phạm vi
 
@@ -62,7 +64,7 @@ python -m playwright install chromium
 python manage.py test apps.browser_checks --verbosity 1
 ```
 
-- Bộ kiểm thử Django/FastAPI: **98/98 đạt**.
+- Bộ kiểm thử Django/FastAPI: **~180 test, tất cả đạt** (178 test Django + 4 test FastAPI tại lần chạy 05/12/2026, trước khi thêm test cho các tính năng mới).
 - Kiểm thử Chromium: **4/4 đạt**, gồm 84 lượt kiểm tra trang/kích thước và luồng thao tác thực.
 - Regression mới: `apps/test_review.py`; workflow HTTP mới: `apps/test_workflows.py`.
 - Test browser: `apps/browser_checks.py`; ảnh nằm trong `test-results/ui-review/` (được gitignore).

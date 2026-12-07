@@ -1,6 +1,6 @@
 # StudyFlow
 
-Ứng dụng web lập kế hoạch học tập cá nhân: quản lý môn học, deadline, lịch bận, khung giờ học, Pomodoro, tài liệu và trợ lý AI. Thuật toán lập lịch là trọng tâm; AI chỉ diễn giải dữ liệu và đề xuất hành động, không thay đổi kết quả xếp lịch.
+Ứng dụng web lập kế hoạch học tập cá nhân: quản lý môn học, deadline, lịch bận, khung giờ học, Pomodoro, tài liệu và trợ lý AI. Thuật toán lập lịch là trọng tâm; AI chỉ diễn giải dữ liệu và đề xuất hành động, không quyết định kết quả xếp lịch. Tùy chọn `auto_schedule` chỉ kích hoạt lại thuật toán sau khi phân tích, không để AI tự chọn giờ học.
 
 Tài liệu liên quan:
 - [KIEM_TRA_CHUC_NANG.md](KIEM_TRA_CHUC_NANG.md) — kiểm tra chức năng và cách chạy test trình duyệt.
@@ -13,8 +13,10 @@ Tài liệu liên quan:
 - **Môn học và công việc**: CRUD, ưu tiên, độ khó, thời lượng, deadline, tìm kiếm/lọc.
 - **Calendar**: xem ngày/tuần/tháng, tạo khung học thủ công, kéo–thả, khóa lịch, kiểm tra trùng giờ và deadline.
 - **Lịch bận**: ca làm/hoạt động cá nhân, lặp hằng tuần và ngày kết thúc.
-- **Tự động lập lịch**: ưu tiên deadline, giới hạn giờ học mỗi ngày, nghỉ giữa phiên, giữ các khung đã chỉnh/khóa, báo cáo phần chưa xếp đủ.
-- **Pomodoro**: trạng thái lưu ở server, pause/resume/reload, chống ghi nhận trùng, thống kê chỉ tính phiên WORK hoàn thành.
+- **Tự động lập lịch**: ưu tiên deadline kết hợp trọng số ưu tiên/độ khó, giới hạn giờ học mỗi ngày, giữ các khung đã chỉnh/khóa, báo cáo phần chưa xếp đủ; cấu hình số ngày lập lịch, độ dài khối và thời gian nghỉ.
+- **Lập lịch thông minh**: xem trước trước khi áp dụng, hoàn tác lần xếp gần nhất, nút "dời khung đã lỡ", tự lập lại lịch khi lịch bận/giờ học/mục tiêu thay đổi và tự lập lại định kỳ ban đêm.
+- **Pomodoro**: trạng thái lưu ở server, pause/resume/reload, chống ghi nhận trùng; ghi giờ học thủ công khi không dùng timer.
+- **Thống kê**: tỷ lệ hoàn thành/đúng hạn, phút học theo tháng và theo môn (Pomodoro + giờ ghi tay).
 - **Tài liệu**: link hoặc file tối đa 10 MB, gắn môn/task, tải xuống riêng tư.
 - **Nhắc việc**: thông báo trong app và email tùy chọn qua Celery/Beat.
 - **Trợ lý AI**: cảnh báo rủi ro deadline, thói quen 30 ngày, tóm tắt ngày; dùng API key riêng của từng người dùng và có fallback theo quy tắc.
@@ -85,6 +87,10 @@ python manage.py createsuperuser
 ```
 
 Lệnh demo hỏi mật khẩu, tạo dữ liệu giả riêng và từ chối ghi đè user đã tồn tại. Tài khoản demo không có quyền admin. Không seed mật khẩu cố định lên production.
+
+## Đóng gói chia sẻ
+
+Khi tạo gói zip/artifact để chia sẻ mã nguồn, chỉ lấy phần được Git theo dõi (ví dụ `git archive`) và **loại bỏ** `.env`, `db.sqlite3`, thư mục `media/`, `.idea/`, `.ruff_cache/`, `node_modules/`, `staticfiles/`. `.gitignore` và `.dockerignore` đã chặn các mục này, nhưng công cụ nén thủ công vẫn có thể vô tình đưa chúng vào. `.env` chỉ nên chứa secret local; `.env.example` mới là mẫu chia sẻ.
 
 ## Cấu hình môi trường
 

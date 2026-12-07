@@ -188,9 +188,20 @@ CELERY_TASK_ALWAYS_EAGER = TESTING
 CELERY_TASK_EAGER_PROPAGATES = True
 
 # AI Settings
-AI_REQUEST_TIMEOUT = float(os.getenv('AI_REQUEST_TIMEOUT', '8'))
-AI_MAX_ATTEMPTS = int(os.getenv('AI_MAX_ATTEMPTS', '3'))
-AI_TOTAL_BUDGET = float(os.getenv('AI_TOTAL_BUDGET', '22'))
+# Thời gian chờ tối đa cho một lần gọi model (đọc phản hồi).
+AI_REQUEST_TIMEOUT = float(os.getenv('AI_REQUEST_TIMEOUT', '30'))
+# Giới hạn riêng cho bước bắt tay TCP/TLS: host chết phải fail nhanh.
+AI_CONNECT_TIMEOUT = float(os.getenv('AI_CONNECT_TIMEOUT', '5'))
+AI_MAX_ATTEMPTS = int(os.getenv('AI_MAX_ATTEMPTS', '2'))
+# Ngân sách tổng cho phân tích chạy nền (có thể thử nhiều model dự phòng).
+AI_TOTAL_BUDGET = float(os.getenv('AI_TOTAL_BUDGET', '75'))
+# Chat là tương tác trực tiếp nên cần trần thời gian thấp hơn nhiều.
+AI_CHAT_BUDGET = float(os.getenv('AI_CHAT_BUDGET', '25'))
+# Hạn chờ chữ đầu tiên của một model khi stream. Model treo phải nhường chỗ cho
+# model dự phòng thay vì nuốt hết AI_CHAT_BUDGET.
+AI_FIRST_TOKEN_TIMEOUT = float(os.getenv('AI_FIRST_TOKEN_TIMEOUT', '10'))
+# Chat trả lời ngắn; giới hạn output giúp giảm thời gian sinh token.
+AI_MAX_OUTPUT_TOKENS = int(os.getenv('AI_MAX_OUTPUT_TOKENS', '400'))
 
 # HTTPS settings for trusted deployment proxies and secure cookies.
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
@@ -219,12 +230,26 @@ STORAGES = {
     'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
     'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage' if not DEBUG else 'django.contrib.staticfiles.storage.StaticFilesStorage'},
 }
+if os.getenv('AWS_STORAGE_BUCKET_NAME'):
+    STORAGES['default'] = {
+        'BACKEND': 'storages.backends.s3.S3Storage',
+        'OPTIONS': {
+            'bucket_name': os.getenv('AWS_STORAGE_BUCKET_NAME'),
+            'region_name': os.getenv('AWS_S3_REGION_NAME') or None,
+            'endpoint_url': os.getenv('AWS_S3_ENDPOINT_URL') or None,
+            'default_acl': 'private',
+            'querystring_auth': True,
+        },
+    }
+    MEDIA_URL = f"https://{os.getenv('AWS_STORAGE_BUCKET_NAME')}.s3.amazonaws.com/"
 from celery.schedules import crontab
 CELERY_BEAT_SCHEDULE = {
     'deadline-and-study-reminders': {'task': 'apps.notifications.tasks.send_due_reminders', 'schedule': 300.0},
     'daily-briefings': {'task': 'apps.notifications.tasks.daily_briefings', 'schedule': crontab(minute='*/15')},
     'google-calendar-sync': {'task': 'apps.calendar_sync.tasks.sync_connected_calendars', 'schedule': 900.0},
     'prune-ai-insights': {'task': 'apps.ai_assistant.tasks.prune_ai_insights', 'schedule': crontab(hour=3, minute=0)},
+    'refresh-scheduled-flags': {'task': 'apps.scheduler.tasks.refresh_scheduled_flags', 'schedule': 900.0},
+    'nightly-reschedule': {'task': 'apps.scheduler.tasks.nightly_reschedule', 'schedule': crontab(hour=2, minute=0)},
 }
 
 LOGGING = {
@@ -238,3 +263,19 @@ LOGGING = {
         'django.request': {'handlers': ['console'], 'level': 'ERROR', 'propagate': False},
     },
 }
+
+SENTRY_DSN = os.getenv('SENTRY_DSN', '')
+if SENTRY_DSN:
+    try:
+        import sentry_sdk
+        from sentry_sdk.integrations.django import DjangoIntegration
+
+        sentry_sdk.init(
+            dsn=SENTRY_DSN,
+            integrations=[DjangoIntegration()],
+            traces_sample_rate=float(os.getenv('SENTRY_TRACES_SAMPLE_RATE', '0.1')),
+            send_default_pii=False,
+            environment=os.getenv('SENTRY_ENVIRONMENT', 'production' if not DEBUG else 'development'),
+        )
+    except ImportError:
+        pass

@@ -1,4 +1,6 @@
-from datetime import timedelta, timezone as datetime_timezone
+import re
+from datetime import datetime, timedelta, time as datetime_time, timezone as datetime_timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.utils import timezone
 
@@ -118,3 +120,71 @@ def build_calendar(user, now=None):
 
     lines.append("END:VCALENDAR")
     return "".join(f"{fold_line(line)}\r\n" for line in lines)
+
+
+def _unfold_ics(content):
+    return re.sub(r"\r?\n[ \t]", "", content).replace("\r\n", "\n").split("\n")
+
+
+def _parse_ics_datetime(value, params, default_zone):
+    value = (value or "").strip()
+    if not value:
+        return None
+    if len(value) == 8:
+        date = datetime.strptime(value, "%Y%m%d")
+        return datetime.combine(date.date(), datetime_time.min, default_zone)
+    if value.endswith("Z"):
+        parsed = datetime.strptime(value, "%Y%m%dT%H%M%SZ")
+        return parsed.replace(tzinfo=datetime_timezone.utc)
+    parsed = datetime.strptime(value, "%Y%m%dT%H%M%S")
+    zone = default_zone
+    tzid = params.get("TZID")
+    if tzid:
+        try:
+            zone = ZoneInfo(tzid)
+        except (ZoneInfoNotFoundError, ValueError):
+            zone = default_zone
+    return parsed.replace(tzinfo=zone)
+
+
+def parse_ics_events(content, default_zone):
+    """Trả về danh sách {title, start_time, end_time} từ các VEVENT đơn giản.
+
+    Chỉ đọc VEVENT đầu tiên của mỗi khối; bỏ qua RRULE (lặp phức tạp) để an toàn.
+    """
+    events = []
+    current = None
+    pending = {}
+    for raw in _unfold_ics(content):
+        line = raw.strip()
+        if line == "BEGIN:VEVENT":
+            current = {}
+            pending = {}
+        elif line == "END:VEVENT":
+            if current is not None:
+                title = pending.get("SUMMARY", "Sự kiện nhập từ ICS")
+                start = pending.get("DTSTART")
+                end = pending.get("DTEND")
+                if start and end and end > start:
+                    events.append(
+                        {"title": title[:200], "start_time": start, "end_time": end}
+                    )
+            current = None
+        elif current is not None or line:
+            if ":" not in line:
+                continue
+            head, _, value = line.partition(":")
+            name, _, params_raw = head.partition(";")
+            name = name.strip().upper()
+            if name not in {"SUMMARY", "DTSTART", "DTEND"}:
+                continue
+            params = {}
+            for chunk in params_raw.split(";"):
+                if "=" in chunk:
+                    key, _, val = chunk.partition("=")
+                    params[key.strip().upper()] = val.strip()
+            if name == "SUMMARY":
+                pending[name] = value.replace("\\,", ",").replace("\\n", " ").strip()
+            else:
+                pending[name] = _parse_ics_datetime(value, params, default_zone)
+    return events

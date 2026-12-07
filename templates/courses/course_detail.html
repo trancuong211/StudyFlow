@@ -1,0 +1,76 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ course.name }} – StudyFlow{% endblock %}
+
+{% block content %}
+<div class="page-stack">
+    <div class="page-head page-head--row">
+        <div>
+            <a class="back-link" href="{% url 'courses:list' %}">
+                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path></svg>
+                Quay lại
+            </a>
+            <h1>{{ course.name }}</h1>
+            <p class="page-head__sub">{{ course.code|default:'' }}{% if course.code %} · {% endif %}{{ course.semester }} · {{ course.credits }} tín chỉ{% if not course.is_active %} · Đã lưu trữ{% endif %}</p>
+        </div>
+        <a class="btn btn--primary btn--sm" href="{% url 'courses:exam_create' course.pk %}">Thêm kỳ thi</a>
+    </div>
+
+    <section class="card card--pad-lg stack">
+        <h2>Điểm & GPA</h2>
+        {% if course.weighted_score is not None %}
+        <p class="page-head__sub">Trung bình có trọng số: <strong>{{ course.weighted_score|floatformat:2 }}/10</strong> · GPA: <strong>{{ course.gpa4|floatformat:2 }}/4</strong></p>
+        {% else %}
+        <p class="page-head__sub">Chưa có điểm nào có trọng số.</p>
+        {% endif %}
+
+        <form method="post" action="{% url 'courses:grade_create' course.pk %}" class="filter-form">
+            {% csrf_token %}
+            {% for field in grade_form %}
+            <div class="field field--auto{% if field.errors %} has-error{% endif %}">
+                <label class="field__label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                {{ field }}
+                {% if field.errors %}<div class="field__error">{{ field.errors }}</div>{% endif %}
+            </div>
+            {% endfor %}
+            <button class="btn btn--secondary" type="submit">Thêm điểm</button>
+        </form>
+
+        {% if grades %}
+        {% for grade in grades %}
+        <article class="busy-card">
+            <div>
+                <p class="busy-card__title">{{ grade.component }}</p>
+                <p class="busy-card__meta">Điểm {{ grade.score }}/10 · Trọng số {{ grade.weight }}%</p>
+            </div>
+            <div class="busy-card__actions">
+                <form method="post" action="{% url 'courses:grade_delete' grade.pk %}">
+                    {% csrf_token %}
+                    <button class="btn btn--danger-ghost btn--sm" type="submit">Xoá</button>
+                </form>
+            </div>
+        </article>
+        {% endfor %}
+        {% endif %}
+    </section>
+
+    <section class="card card--pad-lg stack">
+        <h2>Lịch thi</h2>
+        {% for exam in exams %}
+        <article class="busy-card">
+            <div>
+                <p class="busy-card__title">{{ exam.title }}</p>
+                <p class="busy-card__meta">{{ exam.get_exam_type_display }} · {{ exam.exam_date|date:'H:i d/m/Y' }}{% if exam.location %} · {{ exam.location }}{% endif %}{% if exam.weight %} · {{ exam.weight }}%{% endif %}</p>
+                {% if exam.notes %}<p class="busy-card__notes">{{ exam.notes }}</p>{% endif %}
+            </div>
+            <div class="busy-card__actions">
+                <a class="btn btn--secondary btn--sm" href="{% url 'courses:exam_edit' exam.pk %}">Sửa</a>
+                <a class="link-danger" href="{% url 'courses:exam_delete' exam.pk %}">Xóa</a>
+            </div>
+        </article>
+        {% empty %}
+        <p class="page-head__sub">Chưa có kỳ thi nào.</p>
+        {% endfor %}
+    </section>
+</div>
+{% endblock %}

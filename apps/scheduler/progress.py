@@ -3,7 +3,7 @@ from collections import defaultdict
 from django.db.models import Sum
 from django.utils import timezone
 
-from apps.pomodoro.models import PomodoroSession
+from apps.pomodoro.models import PomodoroSession, StudyLog
 
 from .models import ScheduleBlock
 
@@ -13,11 +13,11 @@ def focus_minutes(task):
         task.pomodoro_sessions.filter(
             completed=True, session_type=PomodoroSession.SessionType.WORK
         ).values_list("duration_minutes", flat=True)
-    )
+    ) + sum(task.study_logs.values_list("minutes", flat=True))
 
 
 def focus_minutes_map(user, tasks):
-    """Tổng phút tập trung của nhiều task chỉ với một truy vấn."""
+    """Tổng phút tập trung (Pomodoro + ghi tay) của nhiều task, một truy vấn mỗi loại."""
     tasks = list(tasks)
     if not tasks:
         return {}
@@ -31,7 +31,14 @@ def focus_minutes_map(user, tasks):
         .values("task_id")
         .annotate(total=Sum("duration_minutes"))
     )
-    return {row["task_id"]: row["total"] for row in rows}
+    totals = {row["task_id"]: row["total"] for row in rows}
+    for row in (
+        StudyLog.objects.filter(user=user, task__in=tasks)
+        .values("task_id")
+        .annotate(total=Sum("minutes"))
+    ):
+        totals[row["task_id"]] = totals.get(row["task_id"], 0) + row["total"]
+    return totals
 
 
 def remaining_minutes(task, focus=None):

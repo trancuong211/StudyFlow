@@ -10,6 +10,7 @@
             <h1>Nhiệm vụ & Deadline</h1>
             <p class="page-head__sub">Quản lý bài tập, đồ án, kỳ thi và mức độ ưu tiên.</p>
         </div>
+        <a href="{% url 'tasks:quick_add' %}" class="btn btn--secondary btn--sm">Thêm nhanh</a>
         <a href="{% url 'tasks:create' %}" class="btn btn--primary btn--sm">
             <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
             Thêm công việc
@@ -90,8 +91,14 @@
                             <span class="{% if task.is_overdue %}is-overdue{% else %}text-muted{% endif %}">{{ task.deadline|date:"H:i - d/m/Y" }}</span>
                         </span>
                         <span>{{ task.estimated_duration }} phút</span>
+                        {% if task.status != 'COMPLETED' %}
+                        <span>{{ task.progress_percent }}%</span>
+                        {% endif %}
+                        {% if task.recurrence != 'NONE' %}
+                        <span class="badge">{{ task.get_recurrence_display }}</span>
+                        {% endif %}
                         {% if task.status == 'COMPLETED' %}
-                        <span class="text-success">Đã hoàn thành</span>
+                        <span class="text-success">{% if task.completed_at %}Đã hoàn thành lúc {{ task.completed_at|date:"H:i - d/m/Y" }}{% else %}Đã hoàn thành{% endif %}</span>
                         {% elif task.is_scheduled %}
                         <span class="text-success">
                             <svg class="icon-xs" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"></path></svg>
@@ -108,6 +115,14 @@
             </div>
 
             <div class="list-row__actions">
+                <form method="post" action="{% url 'tasks:toggle_status' task.id %}">
+                    {% csrf_token %}
+                    {% if task.status == 'COMPLETED' %}
+                    <button type="submit" class="btn btn--secondary btn--sm">Bỏ hoàn thành</button>
+                    {% else %}
+                    <button type="submit" class="btn btn--primary btn--sm">Hoàn thành</button>
+                    {% endif %}
+                </form>
                 <a href="{% url 'tasks:edit' task.id %}" class="btn btn--secondary btn--sm">Sửa</a>
                 <a href="{% url 'tasks:delete' task.id %}" class="btn btn--danger-ghost btn--sm">Xóa</a>
             </div>

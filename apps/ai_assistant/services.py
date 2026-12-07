@@ -7,6 +7,7 @@ from datetime import datetime, time, timedelta
 
 import requests
 from django.conf import settings
+from django.core.cache import cache
 from django.db.models import Q
 from django.utils import timezone
 
@@ -22,6 +23,24 @@ from apps.pomodoro.models import PomodoroSession
 from .models import AIConfiguration, AIInsight
 
 logger = logging.getLogger(__name__)
+
+
+def _client_kwargs(api_key, config):
+    """Tham số chung cho client SDK, timeout tách riêng connect/read."""
+    kwargs = {
+        'api_key': api_key,
+        'timeout': (settings.AI_CONNECT_TIMEOUT, settings.AI_REQUEST_TIMEOUT),
+        'max_retries': 0,
+    }
+    if config.base_url:
+        kwargs['base_url'] = config.base_url
+    return kwargs
+
+
+class ModelFallbackError(Exception):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
 
 
 def habit_analysis(user):
@@ -144,6 +163,61 @@ class AIServiceBridge:
     # Mã HTTP được coi là lỗi tạm thời, đáng thử lại.
     TRANSIENT_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
 
+    # Lỗi thử lại cũng vô ích: sai key, sai model, phản hồi hỏng hoặc đã quá chậm.
+    NO_RETRY_REASONS = frozenset({'auth_error', 'model_not_found', 'bad_response', 'timeout'})
+
+    # Model mà provider báo 404 được ghi nhớ để lần sau không thử lại; /models vẫn
+    # liệt kê những model đã ngừng cấp phát cho tài khoản mới.
+    UNAVAILABLE_CACHE_PREFIX = 'ai:model-unavailable:'
+    UNAVAILABLE_CACHE_TTL = 3600
+
+    # Không khởi động một lần thử mới nếu thời gian còn lại ít hơn ngưỡng này.
+    MIN_ATTEMPT_SECONDS = 3.0
+
+    # Thông điệp hiển thị cho người dùng theo mã lỗi (fallback_reason).
+    FAILURE_MESSAGES = {
+        'model_not_found': (
+            'Model "{model}" không tồn tại hoặc đã ngừng cấp phát '
+            '(cũng nên kiểm tra lại Base URL). Hãy chọn model khác trong Cài đặt AI.'
+        ),
+        'auth_error': 'API key bị từ chối hoặc thiếu. Hãy kiểm tra lại key.',
+        'rate_limited': 'Nhà cung cấp AI đang giới hạn tốc độ hoặc đã hết quota.',
+        'timeout': 'Nhà cung cấp AI phản hồi quá chậm.',
+        'bad_response': 'AI trả về nội dung không đọc được.',
+        'ai_error': 'Gọi AI thất bại.',
+        'no_free_model': (
+            'API key gói miễn phí nhưng chưa có model miễn phí nào khác để chuyển sang. '
+            'Hãy vào Cài đặt AI, tải lại danh sách model và thêm model dự phòng.'
+        ),
+    }
+
+    # Model không phù hợp để chạy phân tích văn bản.
+    NON_CHAT_MODEL_TOKENS = (
+        'image', 'tts', 'audio', 'live', 'transcribe', 'embedding',
+        'computer-use', 'deep-research', 'aqa', 'rerank', 'moderation',
+    )
+    AUTO_FREE_FALLBACK_LIMIT = 3
+
+    @classmethod
+    def failure_message(cls, reason, model=''):
+        template = cls.FAILURE_MESSAGES.get(reason, cls.FAILURE_MESSAGES['ai_error'])
+        return template.format(model=model or '?')
+
+    @staticmethod
+    def _classify_error(exc):
+        if isinstance(exc, ModelFallbackError):
+            return exc.reason
+        status = getattr(exc, 'status_code', None)
+        if status == 404:
+            return 'model_not_found'
+        if status in (401, 403):
+            return 'auth_error'
+        if status == 429:
+            return 'rate_limited'
+        if status == 408 or exc.__class__.__name__ == 'APITimeoutError':
+            return 'timeout'
+        return 'ai_error'
+
     # ── Cache ──
     @staticmethod
     def _fingerprint(payload):
@@ -153,7 +227,12 @@ class AIServiceBridge:
         return hashlib.sha256(raw.encode()).hexdigest()
 
     @classmethod
-    def _cached(cls, user, kind, payload):
+    def _cached(cls, user, kind, payload, require_ai=False):
+        """Trả về insight gần đây nếu cùng fingerprint.
+
+        require_ai=True: bỏ qua bản dự phòng (source='rules') để không cache nhầm
+        kết quả fallback khi người dùng đang bật AI.
+        """
         fingerprint = cls._fingerprint(payload)
         recent = (
             AIInsight.objects.filter(
@@ -166,6 +245,8 @@ class AIServiceBridge:
             .first()
         )
         if recent and recent.context_fingerprint == fingerprint:
+            if require_ai and recent.source == 'rules':
+                return None, fingerprint
             return recent, fingerprint
         return None, fingerprint
 
@@ -184,28 +265,37 @@ class AIServiceBridge:
 
         config = cls._get_user_config(user)
         use_ai = bool(config and config.is_active and config.get_api_key())
+        model_name = config.get_model_name() if use_ai else None
+        cache_payload = {
+            'mode': 'ai' if use_ai else 'rules',
+            'model': model_name,
+            'tasks': task_payload,
+        }
 
         if not force:
             cached, fingerprint = cls._cached(
                 user,
                 AIInsight.InsightType.DEADLINE_RISK,
-                {'mode': 'ai' if use_ai else 'rules', 'tasks': task_payload},
+                cache_payload,
+                require_ai=use_ai,
             )
             if cached:
                 return cached
         else:
-            fingerprint = cls._fingerprint(
-                {'mode': 'ai' if use_ai else 'rules', 'tasks': task_payload}
-            )
+            fingerprint = cls._fingerprint(cache_payload)
 
         if use_ai:
-            insight = cls._call_user_ai(
+            result = cls._call_user_ai(
                 user, config, task_payload, upcoming_tasks, now, fingerprint
             )
-            if insight is not None:
-                return insight
+            if isinstance(result, AIInsight):
+                return result
             return cls._heuristic_risk_analysis(
-                user, upcoming_tasks, fingerprint, fallback_reason='ai_error'
+                user,
+                upcoming_tasks,
+                fingerprint,
+                fallback_reason=result,
+                fallback_model=model_name,
             )
         return cls._heuristic_risk_analysis(user, upcoming_tasks, fingerprint)
 
@@ -239,8 +329,10 @@ class AIServiceBridge:
 
         config = cls._get_user_config(user)
         use_ai = bool(config and config.is_active and config.get_api_key())
+        model_name = config.get_model_name() if use_ai else None
         payload = {
             'mode': 'ai' if use_ai else 'rules',
+            'model': model_name,
             'tasks': tasks,
             'scheduled_minutes': scheduled_minutes,
             'goal': user.daily_study_goal_hours * 60,
@@ -248,7 +340,7 @@ class AIServiceBridge:
 
         if not force:
             cached, fingerprint = cls._cached(
-                user, AIInsight.InsightType.DAILY_SUMMARY, payload
+                user, AIInsight.InsightType.DAILY_SUMMARY, payload, require_ai=use_ai
             )
             if cached:
                 return cached
@@ -256,11 +348,16 @@ class AIServiceBridge:
             fingerprint = cls._fingerprint(payload)
 
         if use_ai:
-            insight = cls._call_user_summary(user, config, tasks, now, fingerprint)
-            if insight is not None:
-                return insight
+            result = cls._call_user_summary(user, config, tasks, now, fingerprint)
+            if isinstance(result, AIInsight):
+                return result
             return cls._heuristic_daily_summary(
-                user, tasks, scheduled_minutes, fingerprint, fallback_reason='ai_error'
+                user,
+                tasks,
+                scheduled_minutes,
+                fingerprint,
+                fallback_reason=result,
+                fallback_model=model_name,
             )
         return cls._heuristic_daily_summary(user, tasks, scheduled_minutes, fingerprint)
 
@@ -271,33 +368,105 @@ class AIServiceBridge:
         except AIConfiguration.DoesNotExist:
             return None
 
+    @classmethod
+    def _fallback_candidates(cls, config):
+        candidates = [config.get_model_name()]
+        fallbacks = config.compatible_fallback_models()
+        if not fallbacks and config.key_tier == 'free':
+            fallbacks = cls._auto_free_fallbacks(config)
+        for model_id in fallbacks:
+            if model_id not in candidates:
+                candidates.append(model_id)
+        usable = [name for name in candidates if not cls._is_model_unavailable(name)]
+        # Nếu mọi model đều từng báo 404 thì vẫn thử lại model chính (biết đâu
+        # provider đã mở lại) thay vì thử một loạt model đã biết là hỏng.
+        return usable or [config.get_model_name()]
+
+    @classmethod
+    def _mark_model_unavailable(cls, model_name):
+        if not model_name:
+            return
+        try:
+            cache.set(
+                cls.UNAVAILABLE_CACHE_PREFIX + model_name,
+                True,
+                cls.UNAVAILABLE_CACHE_TTL,
+            )
+        except Exception:  # pragma: no cover - cache chỉ là tối ưu, không được làm hỏng chat
+            logger.debug('Không ghi được cache model %s.', model_name, exc_info=True)
+
+    @classmethod
+    def _is_model_unavailable(cls, model_name):
+        try:
+            return bool(cache.get(cls.UNAVAILABLE_CACHE_PREFIX + model_name))
+        except Exception:  # pragma: no cover - cache chết thì coi như chưa biết gì
+            return False
+
+    @classmethod
+    def _auto_free_fallbacks(cls, config):
+        """Khi key free chưa cấu hình dự phòng, lấy model chat free từ catalog.
+
+        Chỉ dùng model tier free (không phát sinh chi phí), bỏ model chính và các
+        model không phù hợp phân tích văn bản (ảnh, âm thanh, embedding...).
+        """
+        primary = config.get_model_name()
+        model_ids = []
+        for item in config.model_catalog or []:
+            if not isinstance(item, dict):
+                continue
+            model_id = item.get('id')
+            if not isinstance(model_id, str) or item.get('tier') != 'free':
+                continue
+            model_id = model_id.strip()
+            if not model_id or model_id == primary:
+                continue
+            lower = model_id.lower()
+            if any(token in lower for token in cls.NON_CHAT_MODEL_TOKENS):
+                continue
+            model_ids.append(model_id)
+
+        def score(model_id):
+            lower = model_id.lower()
+            if 'flash-lite' in lower:
+                return 0
+            if 'flash' in lower:
+                return 1
+            if 'lite' in lower:
+                return 2
+            if 'mini' in lower:
+                return 3
+            return 4
+
+        unique = list(dict.fromkeys(model_ids))
+        unique.sort(key=lambda model_id: (score(model_id), model_id))
+        return unique[:cls.AUTO_FREE_FALLBACK_LIMIT]
+
     # ── User-provider calls ──
     @classmethod
     def _call_user_ai(cls, user, config, tasks, task_objects, now, fingerprint=''):
-        """Gọi nhà cung cấp AI; rủi ro do code tính, LLM chỉ viết nội dung."""
+        """Gọi nhà cung cấp AI; rủi ro do code tính, LLM chỉ viết nội dung.
+
+        Trả về AIInsight khi thành công, hoặc mã lỗi (str) để làm fallback_reason.
+        """
         api_key = config.get_api_key()
         if not api_key:
-            return None
+            return 'auth_error'
 
         snapshot = _risk_snapshot(user, task_objects, now)
         prompt = cls._build_prompt(tasks, now, snapshot)
         try:
-            content = cls._call_provider(config, api_key, prompt)
-        except Exception:
-            logger.warning(
-                'Gọi AI bằng key của user_id=%s thất bại, dùng phân tích dự phòng.',
-                user.pk,
-                exc_info=True,
+            data, used_model = cls._call_provider(
+                config, api_key, prompt, cls._parse_ai_content
             )
-            return None
+        except Exception as exc:
+            reason = cls._classify_error(exc)
+            logger.warning(
+                'Gọi AI thất bại user_id=%s provider=%s model=%s reason=%s: %s',
+                user.pk, config.provider, config.get_model_name(), reason, exc,
+                exc_info=(reason == 'ai_error'),  # chỉ in traceback khi lỗi lạ
+            )
+            return reason
 
-        data = cls._parse_ai_content(content)
-        if data is None:
-            logger.warning(
-                'AI trả về nội dung JSON không đầy đủ cho user_id=%s, dùng phân tích dự phòng.',
-                user.pk,
-            )
-            return None
         return AIInsight.objects.create(
             user=user,
             insight_type=AIInsight.InsightType.DEADLINE_RISK,
@@ -309,37 +478,40 @@ class AIServiceBridge:
             context_fingerprint=fingerprint,
             details={
                 'provider': config.provider,
-                'model': config.get_model_name(),
+                'model': used_model,
                 'computed_risk': snapshot['risk'],
                 'metrics': snapshot['tasks'],
+                **(
+                    {'fallback_used': True, 'fallback_from': config.get_model_name()}
+                    if used_model != config.get_model_name() else {}
+                ),
             },
         )
 
     @classmethod
     def _call_user_summary(cls, user, config, tasks, now, fingerprint=''):
-        """Tạo tóm tắt hôm nay bằng model từ API key của người dùng."""
+        """Tạo tóm tắt hôm nay bằng model từ API key của người dùng.
+
+        Trả về AIInsight khi thành công, hoặc mã lỗi (str) để làm fallback_reason.
+        """
         api_key = config.get_api_key()
         if not api_key:
-            return None
+            return 'auth_error'
 
         prompt = cls._build_summary_prompt(tasks, now)
         try:
-            content = cls._call_provider(config, api_key, prompt)
-        except Exception:
-            logger.warning(
-                'Gọi AI tóm tắt bằng key của user_id=%s thất bại, dùng tóm tắt dự phòng.',
-                user.pk,
-                exc_info=True,
+            data, used_model = cls._call_provider(
+                config, api_key, prompt, cls._parse_ai_content
             )
-            return None
+        except Exception as exc:
+            reason = cls._classify_error(exc)
+            logger.warning(
+                'Gọi AI tóm tắt thất bại user_id=%s provider=%s model=%s reason=%s: %s',
+                user.pk, config.provider, config.get_model_name(), reason, exc,
+                exc_info=(reason == 'ai_error'),
+            )
+            return reason
 
-        data = cls._parse_ai_content(content)
-        if data is None:
-            logger.warning(
-                'AI trả về nội dung JSON không đầy đủ cho user_id=%s, dùng tóm tắt dự phòng.',
-                user.pk,
-            )
-            return None
         return AIInsight.objects.create(
             user=user,
             insight_type=AIInsight.InsightType.DAILY_SUMMARY,
@@ -349,12 +521,30 @@ class AIServiceBridge:
             risk_level=cls._normalize_risk_level(data.get('risk_level'), 'LOW'),
             source=config.provider,
             context_fingerprint=fingerprint,
-            details={'provider': config.provider, 'model': config.get_model_name()},
+            details={
+                'provider': config.provider,
+                'model': used_model,
+                **(
+                    {'fallback_used': True, 'fallback_from': config.get_model_name()}
+                    if used_model != config.get_model_name() else {}
+                ),
+            },
         )
 
     # ── Rules fallback ──
     @classmethod
-    def _heuristic_risk_analysis(cls, user, tasks, fingerprint='', fallback_reason=''):
+    def _fallback_details(cls, fallback_reason, fallback_model):
+        if not fallback_reason:
+            return {}
+        return {
+            'fallback_reason': fallback_reason,
+            'fallback_message': cls.failure_message(fallback_reason, fallback_model),
+        }
+
+    @classmethod
+    def _heuristic_risk_analysis(
+        cls, user, tasks, fingerprint='', fallback_reason='', fallback_model=''
+    ):
         """Phân tích quy tắc khi người dùng chưa có key hoặc gọi AI thất bại."""
         now = timezone.now()
         snapshot = _risk_snapshot(user, tasks, now)
@@ -396,13 +586,14 @@ class AIServiceBridge:
                 'urgent': len(urgent),
                 'overloaded_days': len(overloaded),
                 'metrics': snapshot['tasks'],
-                **({'fallback_reason': fallback_reason} if fallback_reason else {}),
+                **cls._fallback_details(fallback_reason, fallback_model),
             },
         )
 
     @classmethod
     def _heuristic_daily_summary(
-        cls, user, tasks, scheduled_minutes, fingerprint='', fallback_reason=''
+        cls, user, tasks, scheduled_minutes, fingerprint='',
+        fallback_reason='', fallback_model=''
     ):
         habits = habit_analysis(user)
         goal = max(1, user.daily_study_goal_hours * 60)
@@ -432,7 +623,7 @@ class AIServiceBridge:
                 'mode': 'rules',
                 'tasks': len(tasks),
                 'priorities': priorities,
-                **({'fallback_reason': fallback_reason} if fallback_reason else {}),
+                **cls._fallback_details(fallback_reason, fallback_model),
             },
         )
 
@@ -490,81 +681,243 @@ class AIServiceBridge:
 
     # ── Retry có giới hạn thời gian ──
     @classmethod
-    def _is_transient(cls, exc):
-        """Lỗi tạm thời (quá tải, rate limit, timeout, mất kết nối) mới đáng thử lại."""
-        status = getattr(exc, 'status_code', None)
-        if status is not None:
-            return status in cls.TRANSIENT_STATUS
-        # APIConnectionError / APITimeoutError của openai & anthropic không có status_code
-        return exc.__class__.__name__ in {'APIConnectionError', 'APITimeoutError'}
+    def _call_provider(cls, config, api_key, prompt, parse, budget=None):
+        """Thử lần lượt các model trong một ngân sách thời gian dùng chung.
+
+        Trước đây mỗi model được cấp lại timeout đầy đủ nên tổng thời gian có thể
+        gấp nhiều lần ngân sách. Giờ `deadline` được tính một lần cho cả chuỗi.
+        """
+        candidates = cls._fallback_candidates(config)
+        if budget is None:
+            budget = getattr(settings, 'AI_TOTAL_BUDGET', 75)
+        started = _time.monotonic()
+        deadline = started + budget
+        last_error = None
+        for model_name in candidates:
+            remaining = deadline - _time.monotonic()
+            if remaining <= 0:
+                logger.warning(
+                    'Hết ngân sách AI (%.1fs) sau %.1fs, bỏ qua model %s.',
+                    budget, _time.monotonic() - started, model_name,
+                )
+                break
+            attempt_started = _time.monotonic()
+            try:
+                content = cls._call_model_with_retries(
+                    config, api_key, prompt, model_name, remaining=remaining
+                )
+            except Exception as exc:
+                reason = cls._classify_error(exc)
+                logger.info(
+                    'AI model %s lỗi %s sau %.1fs.',
+                    model_name, reason, _time.monotonic() - attempt_started,
+                )
+                if reason == 'auth_error':
+                    raise
+                if reason == 'model_not_found':
+                    cls._mark_model_unavailable(model_name)
+                last_error = exc
+                continue
+            data = parse(content)
+            if data is not None:
+                logger.info(
+                    'AI model %s trả lời sau %.1fs.',
+                    model_name, _time.monotonic() - attempt_started,
+                )
+                return data, model_name
+            last_error = ModelFallbackError('bad_response')
+        if config.key_tier == 'free' and len(candidates) == 1:
+            raise ModelFallbackError('no_free_model')
+        raise last_error or ModelFallbackError('ai_error')
 
     @classmethod
-    def _call_provider(cls, config, api_key, prompt):
-        """Gọi AI, retry lỗi tạm thời nhưng không vượt ngân sách thời gian."""
-        max_attempts = getattr(settings, 'AI_MAX_ATTEMPTS', 3)
-        budget = getattr(settings, 'AI_TOTAL_BUDGET', 22)  # giây, phải < timeout Gunicorn
+    def _call_model_with_retries(cls, config, api_key, prompt, model_name, remaining=None):
+        max_attempts = getattr(settings, 'AI_MAX_ATTEMPTS', 2)
+        if remaining is None:
+            remaining = getattr(settings, 'AI_TOTAL_BUDGET', 75)
+        allowance = remaining
         started = _time.monotonic()
-
+        timeout = max(0.5, min(settings.AI_REQUEST_TIMEOUT, allowance))
         for attempt in range(1, max_attempts + 1):
             try:
-                if config.provider == AIConfiguration.Provider.ANTHROPIC:
-                    return cls._call_anthropic(api_key, config, prompt)
-                return cls._call_openai(api_key, config, prompt)
+                return cls._call_single_model(
+                    config, api_key, prompt, model_name, timeout=timeout
+                )
             except Exception as exc:
-                if not cls._is_transient(exc) or attempt == max_attempts:
+                reason = cls._classify_error(exc)
+                if reason in cls.NO_RETRY_REASONS or attempt == max_attempts:
                     raise
-                delay = 2 ** (attempt - 1)  # 1s, 2s
-                elapsed = _time.monotonic() - started
-                if elapsed + delay + settings.AI_REQUEST_TIMEOUT > budget:
-                    raise  # không còn đủ thời gian cho lần thử tiếp theo
+                delay = 2 ** (attempt - 1)
+                # Ngân sách phải tính cả thời gian chờ giữa các lần thử.
+                left = allowance - (_time.monotonic() - started) - delay
+                if left < cls.MIN_ATTEMPT_SECONDS:
+                    logger.info(
+                        'Bỏ thử lại model %s: chỉ còn %.1fs ngân sách.',
+                        model_name, max(left, 0),
+                    )
+                    raise
+                timeout = min(timeout, left)
                 logger.info(
-                    'AI lỗi tạm thời (%s), thử lại lần %s sau %ss.',
+                    'AI lỗi tạm thời (%s), thử lại model %s lần %s sau %ss.',
                     getattr(exc, 'status_code', exc.__class__.__name__),
-                    attempt + 1,
-                    delay,
+                    model_name, attempt + 1, delay,
                 )
                 _time.sleep(delay)
 
     @staticmethod
-    def _call_openai(api_key, config, prompt):
+    def _call_single_model(config, api_key, prompt, model_name, timeout=None):
+        timeout = settings.AI_REQUEST_TIMEOUT if timeout is None else timeout
+        if config.provider == AIConfiguration.Provider.ANTHROPIC:
+            return AIServiceBridge._call_anthropic(
+                api_key, config, prompt, model_name, timeout=timeout
+            )
+        return AIServiceBridge._call_openai(
+            api_key, config, prompt, model_name, timeout=timeout
+        )
+
+    @staticmethod
+    def _call_openai(api_key, config, prompt, model_name, timeout=None):
         from openai import OpenAI
 
-        kwargs = {
-            'api_key': api_key,
-            'timeout': settings.AI_REQUEST_TIMEOUT,
-            'max_retries': 0,
-        }
-        if config.base_url:
-            kwargs['base_url'] = config.base_url
-        client = OpenAI(**kwargs)
+        read_timeout = settings.AI_REQUEST_TIMEOUT if timeout is None else timeout
+        client = OpenAI(**_client_kwargs(api_key, config))
         response = client.chat.completions.create(
-            model=config.get_model_name() or 'gpt-4o-mini',
+            model=model_name or 'gpt-4o-mini',
             messages=[{'role': 'user', 'content': prompt}],
-            max_tokens=800,
+            max_tokens=settings.AI_MAX_OUTPUT_TOKENS,
             temperature=0.3,
+            timeout=(settings.AI_CONNECT_TIMEOUT, read_timeout),
         )
         return response.choices[0].message.content or ''
 
     @staticmethod
-    def _call_anthropic(api_key, config, prompt):
+    def _call_anthropic(api_key, config, prompt, model_name, timeout=None):
         from anthropic import Anthropic
 
-        kwargs = {
-            'api_key': api_key,
-            'timeout': settings.AI_REQUEST_TIMEOUT,
-            'max_retries': 0,
-        }
-        if config.base_url:
-            kwargs['base_url'] = config.base_url
-        client = Anthropic(**kwargs)
+        read_timeout = settings.AI_REQUEST_TIMEOUT if timeout is None else timeout
+        client = Anthropic(**_client_kwargs(api_key, config))
         response = client.messages.create(
-            model=config.get_model_name() or 'claude-3-5-sonnet-latest',
-            max_tokens=800,
+            model=model_name or 'claude-3-5-sonnet-latest',
+            max_tokens=settings.AI_MAX_OUTPUT_TOKENS,
             messages=[{'role': 'user', 'content': prompt}],
+            timeout=(settings.AI_CONNECT_TIMEOUT, read_timeout),
         )
         return '\n'.join(
             block.text for block in response.content if getattr(block, 'text', None)
         )
+
+    # ── Streaming (chat) ──
+    @staticmethod
+    def _first_token_timeout(remaining):
+        """Hạn chờ chữ đầu tiên của một lần thử stream.
+
+        `timeout` của SDK là hạn cho *một lần đọc*, nên nó đồng thời là hạn chờ
+        chữ đầu tiên và khoảng lặng tối đa giữa hai đoạn. Cấp cả ngân sách cho
+        lần thử đầu khiến một model treo nuốt hết thời gian, không còn model nào
+        để chuyển sang — đo thật cho thấy đúng như vậy.
+        """
+        cap = getattr(settings, 'AI_FIRST_TOKEN_TIMEOUT', 10)
+        return min(cap, remaining)
+
+    @classmethod
+    def stream_chat(cls, config, api_key, prompt, budget=None):
+        """Generator: yield từng đoạn chữ của câu trả lời.
+
+        Chỉ chuyển sang model dự phòng khi chưa yield đoạn nào, để câu trả lời
+        không bị ghép từ hai model. `budget` là hạn chờ *chữ đầu tiên*; khi stream
+        đã chạy thì read timeout chỉ còn ý nghĩa "khoảng lặng tối đa giữa hai đoạn".
+        Chia sẻ ngân sách với `_call_provider` để cả hai cùng một luật.
+        """
+        candidates = cls._fallback_candidates(config)
+        if budget is None:
+            budget = getattr(settings, 'AI_CHAT_BUDGET', 25)
+        deadline = _time.monotonic() + budget
+        last_error = None
+        for model_name in candidates:
+            remaining = deadline - _time.monotonic()
+            if remaining <= 0:
+                break
+            started = _time.monotonic()
+            emitted = False
+            try:
+                for delta in cls._stream_single_model(
+                    config, api_key, prompt, model_name,
+                    timeout=cls._first_token_timeout(remaining),
+                ):
+                    emitted = True
+                    yield delta
+            except Exception as exc:
+                if emitted:
+                    raise
+                reason = cls._classify_error(exc)
+                logger.info(
+                    'AI stream %s lỗi %s sau %.1fs.',
+                    model_name, reason, _time.monotonic() - started,
+                )
+                if reason == 'auth_error':
+                    raise
+                if reason == 'model_not_found':
+                    cls._mark_model_unavailable(model_name)
+                last_error = exc
+                continue
+            if not emitted:
+                last_error = ModelFallbackError('bad_response')
+                continue
+            return
+        if last_error is not None:
+            raise last_error
+        if config.key_tier == 'free' and len(candidates) == 1:
+            raise ModelFallbackError('no_free_model')
+        raise ModelFallbackError('ai_error')
+
+    @staticmethod
+    def _stream_single_model(config, api_key, prompt, model_name, timeout=None):
+        timeout = settings.AI_REQUEST_TIMEOUT if timeout is None else timeout
+        if config.provider == AIConfiguration.Provider.ANTHROPIC:
+            return AIServiceBridge._stream_anthropic(
+                api_key, config, prompt, model_name, timeout=timeout
+            )
+        return AIServiceBridge._stream_openai(
+            api_key, config, prompt, model_name, timeout=timeout
+        )
+
+    @staticmethod
+    def _stream_openai(api_key, config, prompt, model_name, timeout=None):
+        from openai import OpenAI
+
+        read_timeout = settings.AI_REQUEST_TIMEOUT if timeout is None else timeout
+        client = OpenAI(**_client_kwargs(api_key, config))
+        stream = client.chat.completions.create(
+            model=model_name or 'gpt-4o-mini',
+            messages=[{'role': 'user', 'content': prompt}],
+            max_tokens=settings.AI_MAX_OUTPUT_TOKENS,
+            temperature=0.3,
+            stream=True,
+            timeout=(settings.AI_CONNECT_TIMEOUT, read_timeout),
+        )
+        for chunk in stream:
+            choices = getattr(chunk, 'choices', None) or []
+            if not choices:
+                continue
+            delta = getattr(choices[0].delta, 'content', None)
+            if delta:
+                yield delta
+
+    @staticmethod
+    def _stream_anthropic(api_key, config, prompt, model_name, timeout=None):
+        from anthropic import Anthropic
+
+        read_timeout = settings.AI_REQUEST_TIMEOUT if timeout is None else timeout
+        client = Anthropic(**_client_kwargs(api_key, config))
+        with client.messages.stream(
+            model=model_name or 'claude-3-5-sonnet-latest',
+            max_tokens=settings.AI_MAX_OUTPUT_TOKENS,
+            messages=[{'role': 'user', 'content': prompt}],
+            timeout=(settings.AI_CONNECT_TIMEOUT, read_timeout),
+        ) as stream:
+            for text in stream.text_stream:
+                if text:
+                    yield text
 
     @staticmethod
     def _parse_ai_content(content):
@@ -603,3 +956,46 @@ class AIServiceBridge:
             'advice': advice,
             'risk_level': data.get('risk_level') if isinstance(data.get('risk_level'), str) else None,
         }
+
+    @classmethod
+    def suggest_subtasks(cls, user, task):
+        fallback = [
+            f'Tìm hiểu yêu cầu: {task.title}'[:200],
+            'Chuẩn bị tài liệu và lập dàn ý',
+            'Thực hiện phần chính',
+            'Kiểm tra lại và hoàn thiện',
+        ]
+        config = cls._get_user_config(user)
+        if config is None or not config.has_api_key:
+            return fallback[:3]
+        prompt = (
+            'Chia nhỏ công việc học tập sau thành tối đa 6 việc con ngắn gọn, '
+            'mỗi việc tối đa 200 ký tự. Chỉ trả về JSON dạng '
+            '{"subtasks": ["..."]}.\n'
+            f'Tiêu đề: {task.title}\n'
+            f'Mô tả: {task.description or "(không có)"}\n'
+            f'Deadline: {task.deadline.isoformat() if task.deadline else "(không có)"}\n'
+            f'Thời lượng ước tính: {task.estimated_duration} phút'
+        )
+
+        def parse(content):
+            text = (content or '').strip()
+            start, end = text.find('{'), text.rfind('}')
+            if start == -1 or end <= start:
+                return None
+            try:
+                data = json.loads(text[start:end + 1])
+            except (ValueError, TypeError):
+                return None
+            items = data.get('subtasks') if isinstance(data, dict) else None
+            if not isinstance(items, list):
+                return None
+            cleaned = [str(item).strip()[:200] for item in items if str(item).strip()]
+            return {'subtasks': cleaned[:6]} if cleaned else None
+
+        try:
+            data, _ = cls._call_provider(config, config.get_api_key(), prompt, parse)
+            return data['subtasks']
+        except Exception:
+            logger.exception('Không chia nhỏ được task %s bằng AI', task.pk)
+            return fallback[:3]

@@ -9,6 +9,7 @@ from unittest import mock
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
+from kombu.exceptions import OperationalError as KombuOperationalError
 
 from apps.accounts.models import User
 from apps.ai_assistant.models import AIConfiguration, AIInsight
@@ -132,6 +133,60 @@ class TaskTests(TestCase):
         self.task.refresh_from_db()
         self.assertEqual(self.task.status, Task.Status.TODO)
         self.assertIsNone(self.task.completed_at)
+
+    def test_task_list_shows_complete_button(self):
+        response = self.client.get(reverse('tasks:list'))
+        self.assertContains(response, 'Hoàn thành')
+        self.assertNotContains(response, 'Bỏ hoàn thành')
+
+    def test_task_list_shows_undo_button_when_completed(self):
+        self.task.mark_completed()
+        response = self.client.get(reverse('tasks:list'))
+        self.assertContains(response, 'Bỏ hoàn thành')
+
+    def test_completed_tasks_sorted_last_in_all_tab(self):
+        completed = Task.objects.create(
+            user=self.user, title='Task da xong',
+            deadline=timezone.now() - timedelta(days=5),
+            status=Task.Status.COMPLETED,
+        )
+        response = self.client.get(reverse('tasks:list'))
+        content = response.content.decode()
+        self.assertLess(content.index(self.task.title), content.index(completed.title))
+
+    def test_completed_tab_orders_by_completed_at_desc(self):
+        older = Task.objects.create(
+            user=self.user, title='Task cu', deadline=timezone.now() + timedelta(days=2),
+            status=Task.Status.COMPLETED,
+        )
+        newer = Task.objects.create(
+            user=self.user, title='Task moi', deadline=timezone.now() + timedelta(days=2),
+            status=Task.Status.COMPLETED,
+        )
+        Task.objects.filter(pk=older.pk).update(completed_at=timezone.now())
+        Task.objects.filter(pk=newer.pk).update(
+            completed_at=timezone.now() - timedelta(hours=2)
+        )
+        response = self.client.get(reverse('tasks:list'), {'status': 'COMPLETED'})
+        content = response.content.decode()
+        self.assertLess(content.index(older.title), content.index(newer.title))
+
+    def test_completed_task_shows_completion_time(self):
+        completed_at = timezone.now() - timedelta(hours=2)
+        self.task.status = Task.Status.COMPLETED
+        self.task.completed_at = completed_at
+        self.task.save()
+        response = self.client.get(reverse('tasks:list'))
+        expected = timezone.localtime(completed_at).strftime('%H:%M - %d/%m/%Y')
+        self.assertContains(response, f'Đã hoàn thành lúc {expected}')
+
+    def test_completed_task_without_timestamp_shows_plain_label(self):
+        Task.objects.filter(pk=self.task.pk).update(
+            status=Task.Status.COMPLETED, completed_at=None
+        )
+        response = self.client.get(reverse('tasks:list'))
+        self.assertContains(response, 'Đã hoàn thành')
+        self.assertNotContains(response, 'Đã hoàn thành lúc')
 
 
 class TaskCourseInputTests(TestCase):
@@ -381,6 +436,31 @@ class AIAssistantTests(TestCase):
         self.assertEqual(insight.content, 'Đã phân tích')
         self.assertNotIn('ai_pending', self.client.session)
 
+    def test_generate_insight_inline_when_broker_unreachable(self):
+        config = AIConfiguration.objects.create(user=self.user, provider='openai')
+        config.set_api_key('sk-user-key')
+        config.save()
+        message = mock.Mock(content='{"title": "Tiêu đề", "summary": "Đã phân tích", "advice": "Tiếp tục"}')
+        fake_response = mock.Mock(choices=[mock.Mock(message=message)])
+        fake_client = mock.Mock()
+        fake_client.chat.completions.create.return_value = fake_response
+
+        with mock.patch('apps.ai_assistant.views.settings.DEBUG', False), \
+                mock.patch('apps.ai_assistant.views.settings.CELERY_TASK_ALWAYS_EAGER', False), \
+                mock.patch(
+                    'apps.ai_assistant.views.current_app.control.ping',
+                    side_effect=KombuOperationalError('redis down'),
+                ), \
+                mock.patch('openai.OpenAI', return_value=fake_client), \
+                self.assertLogs('apps.ai_assistant.views', level='WARNING') as logs:
+            response = self.client.post(reverse('ai_assistant:generate_insight'))
+
+        self.assertRedirects(response, reverse('ai_assistant:insights'))
+        self.assertTrue(AIInsight.objects.filter(user=self.user).exists())
+        broker_logs = [r for r in logs.records if 'broker Celery' in r.getMessage()]
+        self.assertTrue(broker_logs)
+        self.assertIsNone(broker_logs[0].exc_info)
+
     def test_generate_insight_queues_when_worker_is_available(self):
         config = AIConfiguration.objects.create(user=self.user, provider='openai')
         config.set_api_key('sk-user-key')
@@ -465,7 +545,7 @@ class AIAssistantTests(TestCase):
         self.assertEqual(response.status_code, 302)
         insight = AIInsight.objects.get(user=self.user)
         self.assertEqual(insight.source, 'rules')
-        self.assertEqual(insight.details.get('fallback_reason'), 'ai_error')
+        self.assertEqual(insight.details.get('fallback_reason'), 'bad_response')
         self.assertNotIn('{"title"', insight.content)
 
     def test_daily_summary_without_key_redirects_to_settings(self):

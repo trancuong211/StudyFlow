@@ -6,8 +6,17 @@ from django.core.exceptions import ValidationError
 from django.db import models
 
 
+MAX_STORAGE_BYTES = 500 * 1024 * 1024
+
+
 def resource_path(instance, filename):
     return f"resources/{instance.user_id}/{uuid.uuid4().hex}{Path(filename).suffix.lower()}"
+
+
+def storage_used(user):
+    return sum(
+        resource.size_bytes for resource in StudyResource.objects.filter(user=user)
+    )
 
 
 class StudyResource(models.Model):
@@ -36,9 +45,33 @@ class StudyResource(models.Model):
     def __str__(self):
         return self.title
 
+    @property
+    def kind(self):
+        return "file" if self.file else "link"
+
+    @property
+    def size_bytes(self):
+        if not self.file:
+            return 0
+        try:
+            return self.file.size
+        except (OSError, ValueError):
+            return 0
+
     def clean(self):
         if bool(self.url) == bool(self.file):
             raise ValidationError("Chọn một link hoặc một tệp tài liệu.")
+        if self.file and self.user_id:
+            existing = (
+                StudyResource.objects.filter(user_id=self.user_id)
+                .exclude(pk=self.pk)
+                .values_list("file", flat=True)
+            )
+            used = sum(StudyResource(file=name).size_bytes for name in existing if name)
+            if used + self.size_bytes > MAX_STORAGE_BYTES:
+                raise ValidationError(
+                    "Tổng dung lượng tài liệu vượt quá 500 MB. Hãy xoá bớt tệp cũ."
+                )
         if self.url and not self.url.startswith(("https://", "http://")):
             raise ValidationError("Link cần bắt đầu bằng https:// hoặc http://.")
         for name in ("course", "task"):

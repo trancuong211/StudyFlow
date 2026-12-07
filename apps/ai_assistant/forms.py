@@ -1,3 +1,5 @@
+import json
+
 from django import forms
 
 from .models import AIConfiguration
@@ -26,10 +28,13 @@ class AIConfigurationForm(forms.ModelForm):
         label='Xóa API key đang lưu',
         required=False
     )
+    fallback_models_json = forms.CharField(
+        required=False, widget=forms.HiddenInput()
+    )
 
     class Meta:
         model = AIConfiguration
-        fields = ('provider', 'model_name', 'base_url', 'is_active')
+        fields = ('provider', 'model_name', 'base_url', 'is_active', 'auto_schedule')
         widgets = {
             'provider': forms.Select(attrs={'class': INPUT_CLASS}),
             'model_name': forms.HiddenInput(),
@@ -58,6 +63,27 @@ class AIConfigurationForm(forms.ModelForm):
                 self.add_error('model_name', 'Vui lòng chọn model cho nhà cung cấp tùy chỉnh.')
         return cleaned
 
+    def clean_fallback_models_json(self):
+        raw = self.cleaned_data.get('fallback_models_json') or ''
+        if not raw.strip():
+            return []
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            raise forms.ValidationError('Danh sách model dự phòng không hợp lệ.')
+        if not isinstance(data, list):
+            raise forms.ValidationError('Danh sách model dự phòng không hợp lệ.')
+        primary = self.cleaned_data.get('model_name') or ''
+        result = []
+        for item in data:
+            if not isinstance(item, str):
+                continue
+            item = item.strip()
+            if not item or item == primary or item in result:
+                continue
+            result.append(item)
+        return result[:5]
+
     def save(self, commit=True):
         config = super().save(commit=False)
         if self.cleaned_data.get('remove_api_key'):
@@ -66,6 +92,7 @@ class AIConfigurationForm(forms.ModelForm):
             raw_key = self.cleaned_data.get('api_key')
             if raw_key:
                 config.set_api_key(raw_key)
+        config.fallback_models = self.cleaned_data.get('fallback_models_json') or []
         if commit:
             config.save()
         return config

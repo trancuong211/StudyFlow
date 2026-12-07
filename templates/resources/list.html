@@ -12,18 +12,50 @@
         <a class="btn btn--primary btn--sm" href="{% url 'resources:create' %}">Thêm tài liệu</a>
     </div>
 
-    <form method="get" class="card search-form">
-        <label for="resource-search" class="sr-only">Tìm tài liệu</label>
-        <input id="resource-search" name="q" value="{{ query }}" placeholder="Tìm theo tên tài liệu" class="input">
-        <button class="btn btn--secondary" type="submit">Tìm</button>
+    <form method="get" class="card filter-form">
+        <div class="field">
+            <label for="resource-search" class="field__label">Tìm tài liệu</label>
+            <input id="resource-search" name="q" value="{{ query }}" placeholder="Tìm theo tên tài liệu" class="input">
+        </div>
+        <div class="field field--auto">
+            <label for="resource-course" class="field__label">Môn học</label>
+            <select id="resource-course" name="course" class="select">
+                <option value="">Tất cả môn</option>
+                {% for course in courses %}
+                <option value="{{ course.pk }}" {% if course_id == course.pk|stringformat:'s' %}selected{% endif %}>{{ course.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="field field--auto">
+            <label for="resource-task" class="field__label">Công việc</label>
+            <select id="resource-task" name="task" class="select">
+                <option value="">Tất cả công việc</option>
+                {% for task in tasks %}
+                <option value="{{ task.pk }}" {% if task_id == task.pk|stringformat:'s' %}selected{% endif %}>{{ task.title }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="field field--auto">
+            <label for="resource-kind" class="field__label">Loại</label>
+            <select id="resource-kind" name="kind" class="select">
+                <option value="">Tất cả</option>
+                <option value="file" {% if kind == 'file' %}selected{% endif %}>Tệp</option>
+                <option value="link" {% if kind == 'link' %}selected{% endif %}>Liên kết</option>
+            </select>
+        </div>
+        <button class="btn btn--secondary" type="submit">Lọc</button>
     </form>
+
+    <div class="card card--pad-lg">
+        <p class="page-head__sub">Dung lượng đã dùng: {{ storage_used|filesizeformat }} / 500 MB ({{ storage_percent }}%)</p>
+    </div>
 
     <div class="resource-list">
         {% for item in resources %}
         <article class="card resource-card">
             <div class="resource-card__head">
                 <h2 class="resource-card__title">{{ item.title }}</h2>
-                <p class="resource-card__meta">{{ item.course.name|default:'Tài liệu chung' }}</p>
+                <p class="resource-card__meta">{{ item.course.name|default:'Tài liệu chung' }} · {% if item.file %}Tệp {{ item.size_bytes|filesizeformat }}{% else %}Liên kết{% endif %}</p>
             </div>
 
             {% if item.task %}

@@ -1,0 +1,69 @@
+{% extends 'base.html' %}
+
+{% block title %}Xác Nhận Email – StudyFlow{% endblock %}
+{% block body_class %}auth-page{% endblock %}
+{% block content_class %}content--auth{% endblock %}
+
+{% block content %}
+<div class="auth-shell">
+    <aside class="auth-aside">
+        <div class="auth-aside__brand">
+            <div class="sidebar__logo">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.42 10.92 12 5 2.58 10.92 12 16.84l9.42-5.92Z"/><path d="M12 16.84V22"/><path d="m5 13.5 7 4.5 7-4.5"/></svg>
+            </div>
+            <div><div class="sidebar__name">StudyFlow</div></div>
+        </div>
+        <div>
+            <div class="auth-aside__quote">"Xác nhận email để bắt đầu hành trình học tập của bạn."</div>
+            <div class="auth-aside__quote-attr">— StudyFlow</div>
+        </div>
+        <div class="auth-aside__footer">StudyFlow · Lập kế hoạch học tập cá nhân</div>
+    </aside>
+
+    <main class="auth-main">
+        <div class="auth-form auth-form--wide">
+            <div class="auth-form__head">
+                <h1>Xác nhận email</h1>
+                <p>Nhập mã 6 số đã gửi tới <strong>{{ masked_email }}</strong> để hoàn tất đăng ký.</p>
+            </div>
+
+            {% if expired %}
+            <div class="alert alert--danger" role="alert">
+                Mã đã hết hạn. Bấm "Gửi lại mã" để nhận mã mới.
+            </div>
+            {% endif %}
+
+            <form method="post" class="form">
+                {% csrf_token %}
+                {% if form.non_field_errors %}
+                <div class="alert alert--danger" role="alert">{{ form.non_field_errors }}</div>
+                {% endif %}
+
+                <div class="field{% if form.code.errors %} has-error{% endif %}">
+                    <label class="field__label" for="{{ form.code.id_for_label }}">
+                        {{ form.code.label }} <span class="req">*</span>
+                    </label>
+                    {{ form.code }}
+                    {% if form.code.errors %}<div class="field__error">{{ form.code.errors }}</div>{% endif %}
+                </div>
+
+                <button type="submit" class="btn btn--primary">Xác nhận đăng ký</button>
+            </form>
+
+            <form method="post" action="{% url 'accounts:register_resend' token %}" style="margin-top:var(--sp-3);">
+                {% csrf_token %}
+                <button type="submit" class="btn btn--secondary" {% if not can_resend %}disabled{% endif %}>
+                    Gửi lại mã
+                </button>
+                {% if not can_resend %}
+                <p class="field__hint">Có thể gửi lại sau 60 giây.</p>
+                {% endif %}
+            </form>
+
+            <p class="auth-footer">
+                Nhập sai email? <a class="auth-link" href="{% url 'accounts:register' %}">Đăng ký lại</a>
+            </p>
+        </div>
+    </main>
+</div>
+{% endblock %}

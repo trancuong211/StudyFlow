@@ -17,7 +17,7 @@
             {% csrf_token %}
             <button class="btn btn--danger" type="submit">Xóa</button>
         </form>
-        <a class="btn btn--secondary" href="{% url back_url %}">Hủy</a>
+        <a class="btn btn--secondary" href="{% if back_href %}{{ back_href }}{% else %}{% url back_url %}{% endif %}">Hủy</a>
     </div>
 </div>
 {% endblock %}

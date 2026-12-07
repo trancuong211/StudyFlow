@@ -1,7 +1,7 @@
 from django.contrib import admin
-from .models import ScheduleBlock
-from .models import BusyPeriod
+from .models import BusyPeriod, BusyPeriodSkip, ScheduleBlock
 admin.site.register(BusyPeriod)
+admin.site.register(BusyPeriodSkip)
 
 @admin.register(ScheduleBlock)
 class ScheduleBlockAdmin(admin.ModelAdmin):

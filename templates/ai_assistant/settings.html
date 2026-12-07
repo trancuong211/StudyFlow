@@ -66,11 +66,35 @@
                     {% if form.model_name.errors %}<div class="field__error">{{ form.model_name.errors }}</div>{% endif %}
                 </div>
 
+                {{ form.fallback_models_json }}
+                <fieldset class="field fallback-field">
+                    <legend class="field__label">Model dự phòng</legend>
+                    <p class="field__hint">Khi model chính lỗi, hệ thống tự chuyển sang các model này (tối đa 5). Chỉ dùng model tương thích với gói API key.</p>
+                    <div class="fallback-panel">
+                        <div class="fallback-panel__buttons">
+                            <button type="button" id="fallback-suggest" class="btn btn--secondary btn--sm">Gợi ý</button>
+                            <button type="button" id="fallback-skip-paid" class="btn btn--ghost btn--sm hidden">Cho phép model trả phí</button>
+                        </div>
+                        <ul id="fallback-list" class="cluster"></ul>
+                        <div class="fallback-panel__add">
+                            <select id="fallback-select" class="select"></select>
+                            <button type="button" id="fallback-add" class="btn btn--secondary btn--sm">Thêm</button>
+                        </div>
+                        <p id="fallback-hint" class="field__hint"></p>
+                    </div>
+                    {% if form.fallback_models_json.errors %}<div class="field__error">{{ form.fallback_models_json.errors }}</div>{% endif %}
+                </fieldset>
+
                 <div class="stack stack--sm">
                     <label class="checkbox-field">
                         {{ form.is_active }}
                         <span>{{ form.is_active.label }}</span>
                     </label>
+                    <label class="checkbox-field">
+                        {{ form.auto_schedule }}
+                        <span>{{ form.auto_schedule.label }}</span>
+                    </label>
+                    <p class="field__hint">{{ form.auto_schedule.help_text }}</p>
                     {% if config.has_api_key %}
                     <label class="checkbox-field checkbox-field--danger">
                         {{ form.remove_api_key }}
@@ -111,6 +135,12 @@
                             {% if config.is_active %}Đang dùng{% else %}Tắt{% endif %}
                         </dd>
                     </div>
+                    <div class="status-row">
+                        <dt class="status-row__label">Tự động sắp lịch</dt>
+                        <dd class="status-row__value{% if config.auto_schedule %} status-row__value--success{% else %} status-row__value--muted{% endif %}">
+                            {% if config.auto_schedule %}Bật{% else %}Tắt{% endif %}
+                        </dd>
+                    </div>
                 </dl>
             </div>
 
@@ -149,6 +179,9 @@
     </div>
 </div>
 
+{{ model_catalog|json_script:"ai-model-catalog" }}
+{{ initial_fallbacks|json_script:"ai-fallback-initial" }}
+
 <script>
     (function () {
         var modelsUrl = "{% url 'ai_assistant:models' %}";
@@ -169,6 +202,37 @@
         var hasStoredKey = {{ config.has_api_key|yesno:"true,false" }};
         var fetchTimer = null;
         var lastSignature = '';
+        var AI_SUGGEST_GAP = 6;
+        var catalog = [];
+        var keyTier = "{{ config.key_tier|default:'' }}";
+        var activeFallbacks = [];
+        var allowPaid = false;
+        var fallbackField = document.getElementById('{{ form.fallback_models_json.id_for_label }}');
+        var fallbackListEl = document.getElementById('fallback-list');
+        var fallbackSelect = document.getElementById('fallback-select');
+        var fallbackAdd = document.getElementById('fallback-add');
+        var fallbackSuggest = document.getElementById('fallback-suggest');
+        var fallbackSkipPaid = document.getElementById('fallback-skip-paid');
+        var fallbackHint = document.getElementById('fallback-hint');
+        var catalogEl = document.getElementById('ai-model-catalog');
+        var initialFallbacksEl = document.getElementById('ai-fallback-initial');
+
+        try {
+            catalog = JSON.parse(catalogEl.textContent);
+        } catch (error) {
+            catalog = [];
+        }
+        try {
+            activeFallbacks = JSON.parse(initialFallbacksEl.textContent);
+        } catch (error) {
+            activeFallbacks = [];
+        }
+        activeFallbacks = (activeFallbacks || []).map(function (item) {
+            if (typeof item === 'string') {
+                return modelById(item) || { id: item, tier: 'unknown', tier_label: 'Không rõ' };
+            }
+            return normalizeModel(item);
+        });
 
         function currentKey() {
             return keyInput && keyInput.value.trim() ? keyInput.value.trim() : '';
@@ -310,6 +374,214 @@
             showManual(false);
         }
 
+        function normalizeModel(model) {
+            var tier = 'unknown';
+            var label = 'Không rõ';
+            if (model) {
+                if (model.tier === 'free') {
+                    tier = 'free';
+                    label = 'Miễn phí';
+                } else if (model.tier === 'paid') {
+                    tier = 'paid';
+                    label = 'Trả phí';
+                }
+            }
+            return { id: model.id, tier: tier, tier_label: label };
+        }
+
+        function updateCatalog(models) {
+            catalog = [];
+            (models || []).forEach(function (model) {
+                catalog.push(normalizeModel(model));
+            });
+            if (!keyTier || keyTier === 'unknown') {
+                var hasFree = catalog.some(function (model) { return model.tier === 'free'; });
+                var allPaid = catalog.length > 0 && catalog.every(function (model) {
+                    return model.tier === 'paid';
+                });
+                if (hasFree) keyTier = 'free';
+                else if (allPaid) keyTier = 'paid';
+            }
+            if (fallbackSkipPaid) {
+                fallbackSkipPaid.classList.toggle('hidden', isPaidOnlyKey());
+            }
+            refreshFallbackSelect();
+            renderFallbackList();
+        }
+
+        function modelById(id) {
+            for (var i = 0; i < catalog.length; i++) {
+                if (catalog[i].id === id) return catalog[i];
+            }
+            return null;
+        }
+
+        function fallbackIds() {
+            return activeFallbacks.map(function (model) { return model.id; });
+        }
+
+        function isPaidOnlyKey() {
+            return keyTier === 'paid';
+        }
+
+        function skipPaidAllowed() {
+            return !isPaidOnlyKey() && allowPaid;
+        }
+
+        function persistFallbacks() {
+            if (fallbackField) {
+                fallbackField.value = JSON.stringify(fallbackIds());
+            }
+        }
+
+        function setFallbackHint(text, isError) {
+            if (!fallbackHint) return;
+            fallbackHint.textContent = text || '';
+            fallbackHint.classList.toggle('is-error', !!isError);
+        }
+
+        function renderFallbackList() {
+            if (!fallbackListEl) return;
+            var primary = modelHidden ? modelHidden.value : '';
+            activeFallbacks = activeFallbacks.filter(function (model) {
+                return model.id !== primary;
+            });
+            fallbackListEl.innerHTML = '';
+            var ids = fallbackIds();
+            activeFallbacks.forEach(function (model, index) {
+                var li = document.createElement('li');
+                li.className = 'cluster__item';
+
+                var label = document.createElement('span');
+                label.textContent = model.id + ' — ' + (model.tier_label || 'Không rõ');
+                li.appendChild(label);
+
+                var controls = document.createElement('span');
+                controls.className = 'cluster__controls';
+
+                function button(text, action, disabled, title) {
+                    var b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'btn btn--ghost btn--sm';
+                    b.textContent = text;
+                    b.dataset.action = action;
+                    b.dataset.index = String(index);
+                    b.disabled = !!disabled;
+                    b.title = title;
+                    controls.appendChild(b);
+                }
+
+                button('↑', 'up', index === 0, 'Lên');
+                button('↓', 'down', index === ids.length - 1, 'Xuống');
+                button('✕', 'remove', false, 'Xóa');
+                li.appendChild(controls);
+                fallbackListEl.appendChild(li);
+            });
+            persistFallbacks();
+        }
+
+        function refreshFallbackSelect() {
+            if (!fallbackSelect) return;
+            fallbackSelect.innerHTML = '';
+            var ids = fallbackIds();
+            var choices = catalog.filter(function (model) {
+                if (ids.indexOf(model.id) !== -1) return false;
+                if (!skipPaidAllowed() && model.tier === 'paid') return false;
+                return true;
+            });
+            var placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.textContent = choices.length ? 'Chọn model để thêm...' : 'Không còn model phù hợp';
+            fallbackSelect.appendChild(placeholder);
+            choices.forEach(function (model) {
+                var option = document.createElement('option');
+                option.value = model.id;
+                option.textContent = model.id + ' — ' + model.tier_label;
+                fallbackSelect.appendChild(option);
+            });
+            if (fallbackAdd) {
+                fallbackAdd.disabled = !choices.length;
+            }
+        }
+
+        function addFallback() {
+            if (!fallbackSelect) return;
+            var id = fallbackSelect.value;
+            if (!id || fallbackIds().indexOf(id) !== -1) return;
+            if (activeFallbacks.length >= 5) {
+                setFallbackHint('Chỉ thêm tối đa 5 model dự phòng.', true);
+                return;
+            }
+            var model = modelById(id) || { id: id, tier: 'unknown' };
+            activeFallbacks.push(normalizeModel(model));
+            renderFallbackList();
+            refreshFallbackSelect();
+            setFallbackHint('', false);
+        }
+
+        function suggestFallbacks() {
+            if (!catalog.length) {
+                setFallbackHint('Nhập API key để tải model trước khi gợi ý.', true);
+                return;
+            }
+            var primary = modelHidden ? modelHidden.value : '';
+            var ids = fallbackIds();
+            var filtered = catalog.filter(function (model) {
+                if (model.id === primary || ids.indexOf(model.id) !== -1) return false;
+                if (!skipPaidAllowed() && model.tier === 'paid') return false;
+                return true;
+            });
+            if (!filtered.length && !isPaidOnlyKey() && !skipPaidAllowed()) {
+                setFallbackHint('Không có model miễn phí/không rõ để gợi ý. Bật "Cho phép model trả phí" nếu muốn dùng.', true);
+                if (fallbackSkipPaid) fallbackSkipPaid.classList.remove('hidden');
+                return;
+            }
+            filtered.sort(function (a, b) {
+                var rank = { free: 0, unknown: 1, paid: 2 };
+                return rank[a.tier] - rank[b.tier];
+            });
+            filtered.slice(0, AI_SUGGEST_GAP).forEach(function (model) {
+                if (activeFallbacks.length >= 5) return;
+                activeFallbacks.push(model);
+            });
+            renderFallbackList();
+            refreshFallbackSelect();
+            setFallbackHint('Đã thêm model gợi ý phù hợp gói key.', false);
+        }
+
+        if (fallbackListEl) {
+            fallbackListEl.addEventListener('click', function (event) {
+                var target = event.target;
+                if (!target || !target.dataset || !target.dataset.action) return;
+                var index = parseInt(target.dataset.index, 10);
+                if (isNaN(index) || index < 0 || index >= activeFallbacks.length) return;
+                var action = target.dataset.action;
+                if (action === 'remove') {
+                    activeFallbacks.splice(index, 1);
+                } else if (action === 'up' && index > 0) {
+                    var previous = activeFallbacks[index - 1];
+                    activeFallbacks[index - 1] = activeFallbacks[index];
+                    activeFallbacks[index] = previous;
+                } else if (action === 'down' && index < activeFallbacks.length - 1) {
+                    var next = activeFallbacks[index + 1];
+                    activeFallbacks[index + 1] = activeFallbacks[index];
+                    activeFallbacks[index] = next;
+                }
+                renderFallbackList();
+                refreshFallbackSelect();
+            });
+        }
+        if (fallbackAdd) fallbackAdd.addEventListener('click', addFallback);
+        if (fallbackSuggest) fallbackSuggest.addEventListener('click', suggestFallbacks);
+        if (fallbackSkipPaid) {
+            fallbackSkipPaid.addEventListener('click', function () {
+                allowPaid = !allowPaid;
+                fallbackSkipPaid.setAttribute('aria-pressed', allowPaid ? 'true' : 'false');
+                setFallbackHint(allowPaid ? 'Cho phép thêm model trả phí khi key không rõ gói.' : '', false);
+                refreshFallbackSelect();
+            });
+        }
+
         function loadModels() {
             if (!hasKey() || !modelField || modelField.classList.contains('hidden')) {
                 return;
@@ -352,7 +624,9 @@
                         return;
                     }
                     setKeyTier(result.data.key_tier, result.data.key_tier_label, result.data.key_note);
+                    keyTier = result.data.key_tier || keyTier;
                     populate(result.data.models || [], result.data.key_tier);
+                    updateCatalog(result.data.models || []);
                 })
                 .catch(function () {
                     lastSignature = '';
@@ -375,6 +649,8 @@
         if (modelSelect) {
             modelSelect.addEventListener('change', function () {
                 setHiddenValue(modelSelect.value);
+                renderFallbackList();
+                refreshFallbackSelect();
             });
         }
         if (showPaidToggle) {
@@ -439,6 +715,11 @@
         });
 
         updateVisibility();
+        if (fallbackSkipPaid) {
+            fallbackSkipPaid.classList.toggle('hidden', isPaidOnlyKey());
+        }
+        renderFallbackList();
+        refreshFallbackSelect();
         if (hasKey()) {
             loadModels();
         }

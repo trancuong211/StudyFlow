@@ -11,7 +11,9 @@ class Notification(models.Model):
     )
     title = models.CharField(max_length=200)
     content = models.TextField()
-    dedup_key = models.CharField(max_length=200, unique=True)
+    dedup_key = models.CharField(
+        max_length=200, unique=True, null=True, blank=True, default=None
+    )
     is_read = models.BooleanField(default=False)
     emailed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

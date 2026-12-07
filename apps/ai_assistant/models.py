@@ -98,6 +98,17 @@ class AIConfiguration(models.Model):
     api_key_encrypted = models.TextField('API key (đã mã hóa)', blank=True)
     key_hint = models.CharField('Gợi ý API key', max_length=16, blank=True)
     is_active = models.BooleanField('Đang sử dụng cấu hình này', default=True)
+    auto_schedule = models.BooleanField(
+        'Tự động sắp lịch sau khi phân tích', default=True,
+        help_text='Sau khi AI phân tích xong, tự động xếp lại các khung học chưa khóa.',
+    )
+    KEY_TIER_CHOICES = [('free', 'Miễn phí'), ('paid', 'Trả phí'), ('unknown', 'Không rõ')]
+    key_tier = models.CharField(
+        'Gói API key', max_length=10, choices=KEY_TIER_CHOICES,
+        default='unknown', blank=True,
+    )
+    model_catalog = models.JSONField('Catalog model đã tải', default=list, blank=True)
+    fallback_models = models.JSONField('Model dự phòng', default=list, blank=True)
     created_at = models.DateTimeField('Thời điểm tạo', auto_now_add=True)
     updated_at = models.DateTimeField('Cập nhật lần cuối', auto_now=True)
 
@@ -126,3 +137,52 @@ class AIConfiguration(models.Model):
 
     def get_model_name(self):
         return self.model_name or DEFAULT_MODELS.get(self.provider, '')
+
+    def compatible_fallback_models(self):
+        tiers = {
+            item.get('id'): item.get('tier', 'unknown')
+            for item in self.model_catalog or []
+            if isinstance(item, dict)
+        }
+        primary = self.get_model_name()
+        result = []
+        for model_id in self.fallback_models or []:
+            if not isinstance(model_id, str):
+                continue
+            model_id = model_id.strip()
+            if not model_id or model_id == primary or model_id in result:
+                continue
+            tier = tiers.get(model_id, 'unknown')
+            if self.key_tier == 'free' and tier != 'free':
+                continue
+            result.append(model_id)
+        return result
+
+
+class ChatMessage(models.Model):
+    """Một lượt trong cuộc trò chuyện chat với AI của một người dùng."""
+
+    class Role(models.TextChoices):
+        USER = 'user', 'Người dùng'
+        ASSISTANT = 'assistant', 'Trợ lý'
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='chat_messages',
+        verbose_name='Người dùng',
+    )
+    role = models.CharField('Vai trò', max_length=10, choices=Role.choices)
+    content = models.TextField('Nội dung')
+    created_at = models.DateTimeField('Thời điểm', auto_now_add=True, db_index=True)
+
+    class Meta:
+        verbose_name = 'Tin nhắn chat'
+        verbose_name_plural = 'Tin nhắn chat'
+        ordering = ['id']
+        indexes = [
+            models.Index(fields=['user', '-created_at'], name='chatmsg_user_recent_idx'),
+        ]
+
+    def __str__(self):
+        return f'{self.get_role_display()}: {self.content[:40]}'

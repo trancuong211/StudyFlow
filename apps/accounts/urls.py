@@ -1,7 +1,12 @@
 from django.urls import path
 from django.contrib.auth import views as auth_views
 from django.urls import reverse_lazy
-from .views import CustomLoginView, CustomLogoutView, register, profile
+from .views import (
+    CustomLoginView, CustomLogoutView, profile, register,
+    resend_registration_code, verify_registration,
+    two_factor_setup, two_factor_verify, two_factor_disable,
+    account_export, account_delete, google_login, google_callback,
+)
 
 app_name = 'accounts'
 
@@ -15,5 +20,14 @@ urlpatterns = [
     path('login/', CustomLoginView.as_view(), name='login'),
     path('logout/', CustomLogoutView.as_view(), name='logout'),
     path('register/', register, name='register'),
+    path('register/verify/<str:token>/', verify_registration, name='register_verify'),
+    path('register/resend/<str:token>/', resend_registration_code, name='register_resend'),
     path('profile/', profile, name='profile'),
+    path('profile/export/', account_export, name='export'),
+    path('profile/delete/', account_delete, name='delete'),
+    path('2fa/setup/', two_factor_setup, name='two_factor_setup'),
+    path('2fa/verify/', two_factor_verify, name='two_factor_verify'),
+    path('2fa/disable/', two_factor_disable, name='two_factor_disable'),
+    path('google/login/', google_login, name='google_login'),
+    path('google/callback/', google_callback, name='google_callback'),
 ]

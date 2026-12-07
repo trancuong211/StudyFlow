@@ -1,0 +1,47 @@
+{% extends 'base.html' %}
+
+{% block title %}Giờ học đã ghi – StudyFlow{% endblock %}
+
+{% block content %}
+<div class="page-stack">
+    <div class="page-head page-head--row">
+        <div>
+            <h1>Giờ học đã ghi</h1>
+            <p class="page-head__sub">Ghi thời gian học thủ công khi bạn không dùng Pomodoro. Tổng: {{ total_minutes }} phút.</p>
+        </div>
+        <div class="page-head__actions">
+            <a class="btn btn--secondary btn--sm" href="{% url 'pomodoro:timer' %}">Pomodoro</a>
+            <a class="btn btn--primary btn--sm" href="{% url 'pomodoro:study_log_create' %}">Ghi giờ học</a>
+        </div>
+    </div>
+
+    <section class="card card--pad-lg">
+        <div class="card__head">
+            <h2 class="card__title">Nhật ký học tập</h2>
+            <a class="btn btn--ghost btn--sm" href="{% url 'dashboard:stats' %}">Xem thống kê →</a>
+        </div>
+        {% for log in logs %}
+        <div class="task-row">
+            <div class="task-row__body">
+                <div class="task-row__title">{{ log.task.title|default:log.note|default:'Học tập' }}</div>
+                <div class="task-row__meta">
+                    <span class="badge">{{ log.studied_on|date:"d/m/Y" }}</span>
+                    <span class="badge badge--primary">{{ log.minutes }} phút</span>
+                    {% if log.course %}<span class="badge">{{ log.course.name }}</span>{% endif %}
+                    {% if log.note %}<span class="badge">{{ log.note }}</span>{% endif %}
+                </div>
+            </div>
+            <div class="task-row__actions">
+                <a class="link-danger" href="{% url 'pomodoro:study_log_delete' log.pk %}">Xóa</a>
+            </div>
+        </div>
+        {% empty %}
+        <div class="empty">
+            <p class="empty__title">Chưa có giờ học nào được ghi</p>
+            <p class="empty__text">Ghi lại thời gian bạn đã học để tiến độ và thống kê chính xác hơn.</p>
+            <a class="btn btn--primary btn--sm empty__action" href="{% url 'pomodoro:study_log_create' %}">Ghi giờ học</a>
+        </div>
+        {% endfor %}
+    </section>
+</div>
+{% endblock %}

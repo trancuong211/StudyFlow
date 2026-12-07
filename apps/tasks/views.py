@@ -4,11 +4,13 @@ from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.http import JsonResponse
+from django.db.models import Case, F, Value, When
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 import logging
 import unicodedata
-from .models import Task
+from .models import Subtask, Task
+from .nl import parse_task_text
 from apps.courses.models import Course
 from apps.scheduler.engine.optimizer import ScheduleOptimizer
 
@@ -58,11 +60,19 @@ class TaskForm(forms.ModelForm):
         help_text='Nhập tên môn học. Nếu chưa có, hệ thống sẽ tự tạo môn mới cho bạn.',
     )
 
+    recurrence_until = forms.DateField(
+        label='Lặp đến ngày',
+        required=False,
+        widget=forms.DateInput(attrs={'type': 'date'}, format='%Y-%m-%d'),
+        help_text='Chỉ áp dụng khi chọn kiểu lặp. Để trống = lặp không giới hạn.',
+    )
+
     class Meta:
         model = Task
         fields = [
             'title', 'description', 'priority',
-            'estimated_duration', 'deadline', 'status', 'difficulty'
+            'estimated_duration', 'deadline', 'status', 'difficulty',
+            'recurrence', 'reminder_lead_minutes',
         ]
         widgets = {
             'description': forms.Textarea(attrs={'rows': 3}),
@@ -71,12 +81,17 @@ class TaskForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         self.user = kwargs.pop('user', None)
         super().__init__(*args, **kwargs)
-        # Khi sửa task, điền sẵn tên môn học hiện tại
+        self.fields['recurrence'].required = False
+        # Khi s?a task, di?n s?n t�n m�n h?c hi?n t?i
         if not self.is_bound and self.instance and self.instance.course_id:
             self.fields['course_name'].initial = self.instance.course.name
 
     def clean(self):
         data = super().clean()
+        if not data.get('recurrence'):
+            data['recurrence'] = getattr(
+                self.instance, 'recurrence', None
+            ) or Task.Recurrence.NONE
         deadline = data.get('deadline')
         if deadline and self.instance.pk:
             still_kept = self.instance.schedule_blocks.filter(
@@ -108,6 +123,42 @@ class TaskForm(forms.ModelForm):
             course = Course.objects.create(user=self.user, name=name)
         return course
 
+class QuickTaskForm(forms.Form):
+    text = forms.CharField(
+        label='Mô tả công việc',
+        widget=forms.Textarea(attrs={
+            'rows': 3,
+            'placeholder': 'VD: Nộp báo cáo môn Toán trước 20h ngày 10/12, ưu tiên gấp, 2 giờ',
+        }),
+        help_text='Hệ thống nhận diện thời hạn, mức ưu tiên và thời lượng ước tính.',
+    )
+
+
+@login_required
+def task_quick_add(request):
+    form = QuickTaskForm(request.POST or None)
+    if request.method == 'POST' and form.is_valid():
+        parsed = parse_task_text(form.cleaned_data['text'])
+        task = Task.objects.create(
+            user=request.user,
+            title=parsed['title'],
+            deadline=parsed['deadline'],
+            priority=parsed['priority'],
+            estimated_duration=parsed['estimated_duration'],
+            status=Task.Status.TODO,
+        )
+        messages.success(
+            request,
+            f'Đã thêm "{task.title}" – hạn {timezone.localtime(task.deadline):%H:%M %d/%m}.',
+        )
+        return redirect('tasks:list')
+    return render(request, 'shared/form.html', {
+        'form': form,
+        'title': 'Thêm công việc bằng ngôn ngữ tự nhiên',
+        'back_url': 'tasks:list',
+    })
+
+
 @login_required
 def task_list(request):
     """Danh sách task, lọc theo trạng thái & ưu tiên. Route: /tasks/"""
@@ -129,6 +180,15 @@ def task_list(request):
     course_value = _parse_int(course_filter)
     if course_value is not None:
         tasks = tasks.filter(course_id=course_value)
+
+    if status_filter == Task.Status.COMPLETED:
+        tasks = tasks.order_by(F('completed_at').desc(nulls_last=True), '-updated_at')
+    else:
+        tasks = tasks.order_by(
+            Case(When(status=Task.Status.COMPLETED, then=Value(1)), default=Value(0)),
+            'deadline',
+            '-priority',
+        )
 
     page_obj = Paginator(tasks, 20).get_page(request.GET.get('page'))
     return render(request, 'tasks/task_list.html', {
@@ -185,7 +245,12 @@ def task_update(request, pk):
             return redirect('tasks:list')
     else:
         form = TaskForm(instance=task, user=request.user)
-    return render(request, 'tasks/task_form.html', {'form': form, 'title': 'Chỉnh sửa công việc', 'task': task})
+    return render(request, 'tasks/task_form.html', {
+        'form': form,
+        'title': 'Chỉnh sửa công việc',
+        'task': task,
+        'subtasks': task.subtasks.all(),
+    })
 
 @login_required
 def task_delete(request, pk):
@@ -212,3 +277,54 @@ def task_toggle_status(request, pk):
     if request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return JsonResponse({'status': 'success', 'new_status': task.status})
     return redirect('tasks:list')
+
+
+@login_required
+@require_POST
+def task_breakdown(request, pk):
+    from apps.ai_assistant.services import AIServiceBridge
+
+    task = get_object_or_404(Task, pk=pk, user=request.user)
+    suggestions = AIServiceBridge.suggest_subtasks(request.user, task)
+    existing = set(task.subtasks.values_list('title', flat=True))
+    created = [
+        Subtask(task=task, title=title)
+        for title in suggestions
+        if title not in existing
+    ]
+    if created:
+        Subtask.objects.bulk_create(created)
+    messages.success(request, f'Đã thêm {len(created)} việc con gợi ý.')
+    return redirect('tasks:edit', pk=task.pk)
+
+
+@login_required
+@require_POST
+def subtask_create(request, pk):
+    task = get_object_or_404(Task, pk=pk, user=request.user)
+    title = (request.POST.get('title') or '').strip()[:200]
+    if title:
+        Subtask.objects.create(task=task, title=title, order=task.subtasks.count())
+        messages.success(request, 'Đã thêm việc con.')
+    else:
+        messages.error(request, 'Tên việc con không được để trống.')
+    return redirect('tasks:edit', pk=pk)
+
+
+@login_required
+@require_POST
+def subtask_toggle(request, pk):
+    item = get_object_or_404(Subtask, pk=pk, task__user=request.user)
+    item.is_done = not item.is_done
+    item.save(update_fields=['is_done'])
+    return redirect('tasks:edit', pk=item.task_id)
+
+
+@login_required
+@require_POST
+def subtask_delete(request, pk):
+    item = get_object_or_404(Subtask, pk=pk, task__user=request.user)
+    task_id = item.task_id
+    item.delete()
+    messages.success(request, 'Đã xóa việc con.')
+    return redirect('tasks:edit', pk=task_id)

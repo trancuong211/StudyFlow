@@ -1,0 +1,10 @@
+Xin chào,
+
+Bạn đang đăng ký tài khoản StudyFlow bằng email này.
+
+Mã xác nhận của bạn: {{ code }}
+
+Hoặc mở liên kết sau để xác nhận:
+{{ verify_url }}
+
+Mã có hiệu lực trong {{ expires_minutes }} phút. Nếu bạn không yêu cầu đăng ký, hãy bỏ qua email này.

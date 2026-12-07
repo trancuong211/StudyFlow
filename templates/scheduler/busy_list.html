@@ -9,7 +9,10 @@
             <h1>Lịch bận & ca làm</h1>
             <p class="page-head__sub">Lịch lên lớp, làm thêm và hoạt động cá nhân sẽ được loại khỏi giờ học.</p>
         </div>
-        <a class="btn btn--primary btn--sm" href="{% url 'scheduler:busy_create' %}">Thêm lịch bận</a>
+        <div class="page-head__actions">
+            <a class="btn btn--secondary btn--sm" href="{% url 'scheduler:busy_import' %}">Nhập từ ICS</a>
+            <a class="btn btn--primary btn--sm" href="{% url 'scheduler:busy_create' %}">Thêm lịch bận</a>
+        </div>
     </div>
 
     <div class="busy-list">
@@ -21,16 +24,27 @@
 
                 {% if period.repeats_weekly %}
                 <p class="busy-card__repeat">
-                    Lặp hằng tuần{% if period.repeat_until %} đến {{ period.repeat_until|date:'d/m/Y' }}{% endif %}
+                    Lặp hằng tuần{% if period.weekday_labels %} vào {{ period.weekday_labels|join:', ' }}{% endif %}{% if period.repeat_until %} đến {{ period.repeat_until|date:'d/m/Y' }}{% endif %}
                 </p>
                 {% endif %}
 
                 {% if period.notes %}
                 <p class="busy-card__notes">{{ period.notes }}</p>
                 {% endif %}
+
+                {% if period.skips.all %}
+                <p class="busy-card__meta">Đã bỏ qua: {% for skip in period.skips.all %}{{ skip.occurrence_date|date:'d/m/Y' }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+                {% endif %}
             </div>
 
             <div class="busy-card__actions">
+                {% if period.repeats_weekly %}
+                <form method="post" action="{% url 'scheduler:busy_skip' period.pk %}" class="filter-form">
+                    {% csrf_token %}
+                    <input type="date" name="occurrence_date" class="input" required aria-label="Ngày bỏ qua">
+                    <button class="btn btn--secondary btn--sm" type="submit">Bỏ qua một lần</button>
+                </form>
+                {% endif %}
                 <a class="btn btn--secondary btn--sm" href="{% url 'scheduler:busy_edit' period.pk %}">Sửa</a>
                 <a class="link-danger" href="{% url 'scheduler:busy_delete' period.pk %}">Xóa</a>
             </div>

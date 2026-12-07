@@ -21,11 +21,14 @@ db.sqlite3
 db.sqlite3-journal
 staticfiles
 media
+backups
 *.log
 
-# IDE & OS
+# IDE, tooling caches & OS
 .idea
 .vscode
+.ruff_cache
+.superpowers
 .DS_Store
 Thumbs.db
 

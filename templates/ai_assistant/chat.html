@@ -1,0 +1,321 @@
+{% extends 'base.html' %}
+
+{% block title %}Chat với AI – StudyFlow{% endblock %}
+
+{% block content_class %}content--chat{% endblock %}
+
+{% block content %}
+<div class="chat-page">
+    <div class="chat-page__head">
+        <div>
+            <h1>Chat với AI</h1>
+            <p class="page-head__sub">Hỏi về kế hoạch học, cách chia nhỏ công việc hoặc gợi ý ưu tiên.</p>
+        </div>
+        <div class="page-head__actions">
+            {% if chat_messages %}
+            <button id="chat-clear" class="btn btn--secondary btn--sm" type="button">Cuộc trò chuyện mới</button>
+            {% endif %}
+            <a class="btn btn--secondary btn--sm" href="{% url 'ai_assistant:settings' %}">Cài đặt AI</a>
+        </div>
+    </div>
+
+    <section class="chat-shell" aria-label="Cuộc trò chuyện với AI">
+        {% if not ai_ready %}
+        <div class="alert alert--warning chat-notice" role="alert">
+            Chat cần API key. <a href="{% url 'ai_assistant:settings' %}">Cấu hình AI ngay</a>.
+        </div>
+        {% endif %}
+
+        <div id="chat-log" class="chat-log" role="log" aria-live="polite">
+            {% if chat_messages %}
+            {% for message in chat_messages %}
+            <div class="chat-msg chat-msg--{{ message.role }}">
+                {% if message.role == 'assistant' %}
+                <div class="chat-avatar" aria-hidden="true">{% include 'ai_assistant/_chat_avatar.html' %}</div>
+                {% endif %}
+                <div class="chat-bubble">{{ message.content }}</div>
+            </div>
+            {% endfor %}
+            {% else %}
+            <div id="chat-empty" class="chat-empty">
+                <div class="chat-empty__icon" aria-hidden="true">
+                    {% include 'ai_assistant/_chat_avatar.html' %}
+                </div>
+                <h2>Bắt đầu trò chuyện</h2>
+                <p>AI chỉ tư vấn; lịch học vẫn do thuật toán của StudyFlow quyết định.</p>
+                <div class="chat-suggestions">
+                    <button type="button" class="chat-suggestion" data-prompt="Tối nay tôi nên ưu tiên việc nào?">Tối nay tôi nên ưu tiên việc nào?</button>
+                    <button type="button" class="chat-suggestion" data-prompt="Có task nào quá hạn không?">Có task nào quá hạn không?</button>
+                    <button type="button" class="chat-suggestion" data-prompt="Chia nhỏ việc ôn thi giúp tôi">Chia nhỏ việc ôn thi giúp tôi</button>
+                </div>
+            </div>
+            {% endif %}
+        </div>
+
+        <div id="chat-error" class="alert alert--danger chat-error hidden" role="alert"></div>
+
+        <div class="chat-composer-wrap">
+            <form id="chat-form" class="chat-composer">
+                {% csrf_token %}
+                <label class="sr-only" for="chat-input">Câu hỏi</label>
+                <textarea id="chat-input" name="message" rows="1" maxlength="2000" placeholder="Hỏi về việc học của bạn…" aria-describedby="chat-hint" required></textarea>
+                <button id="chat-submit" class="chat-send" type="submit" aria-label="Gửi" disabled>
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19V5"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m5 12 7-7 7 7"/></svg>
+                </button>
+            </form>
+            <p id="chat-hint" class="chat-composer__hint">Enter để gửi · Shift+Enter để xuống dòng</p>
+        </div>
+    </section>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+    const form = document.getElementById('chat-form');
+    const input = document.getElementById('chat-input');
+    const log = document.getElementById('chat-log');
+    const emptyState = document.getElementById('chat-empty');
+    const errorBox = document.getElementById('chat-error');
+    const submit = document.getElementById('chat-submit');
+    const clearButton = document.getElementById('chat-clear');
+    const avatarIcon = '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>';
+    let busy = false;
+
+    function scrollToBottom() {
+        log.scrollTop = log.scrollHeight;
+    }
+
+    function append(text, role) {
+        if (emptyState && emptyState.parentNode) emptyState.remove();
+        const row = document.createElement('div');
+        row.className = 'chat-msg chat-msg--' + role;
+        if (role === 'assistant') {
+            const avatar = document.createElement('div');
+            avatar.className = 'chat-avatar';
+            avatar.setAttribute('aria-hidden', 'true');
+            avatar.innerHTML = avatarIcon;
+            row.appendChild(avatar);
+        }
+        const bubble = document.createElement('div');
+        bubble.className = 'chat-bubble';
+        bubble.textContent = text;
+        row.appendChild(bubble);
+        log.appendChild(row);
+        scrollToBottom();
+        return bubble;
+    }
+
+    function appendTyping() {
+        const bubble = append('', 'assistant');
+        bubble.classList.add('chat-bubble--typing');
+        bubble.setAttribute('aria-label', 'AI đang trả lời');
+        for (let i = 0; i < 3; i += 1) {
+            bubble.appendChild(document.createElement('span'));
+        }
+        return bubble;
+    }
+
+    function resizeInput() {
+        input.style.height = 'auto';
+        input.style.height = Math.min(input.scrollHeight, 160) + 'px';
+    }
+
+    function syncSend() {
+        submit.disabled = busy || !input.value.trim();
+    }
+
+    function setBusy(value) {
+        busy = value;
+        submit.setAttribute('aria-busy', value ? 'true' : 'false');
+        submit.setAttribute('aria-label', value ? 'Đang gửi' : 'Gửi');
+        syncSend();
+    }
+
+    function showError(message) {
+        errorBox.textContent = message;
+        errorBox.classList.remove('hidden');
+        scrollToBottom();
+    }
+
+    function parseStreamFrame(frame) {
+        let name = 'message';
+        const dataLines = [];
+        frame.split('\n').forEach(function (line) {
+            if (line.indexOf('event:') === 0) {
+                name = line.slice(6).trim();
+            } else if (line.indexOf('data:') === 0) {
+                dataLines.push(line.slice(5).trimStart());
+            }
+        });
+        if (!dataLines.length) return null;
+        try {
+            return {name: name, payload: JSON.parse(dataLines.join('\n'))};
+        } catch (parseError) {
+            return null;
+        }
+    }
+
+    input.addEventListener('input', function () {
+        resizeInput();
+        syncSend();
+    });
+
+    input.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            if (input.value.trim()) form.requestSubmit();
+        }
+    });
+
+    document.querySelectorAll('.chat-suggestion').forEach(function (button) {
+        button.addEventListener('click', function () {
+            input.value = button.dataset.prompt || '';
+            resizeInput();
+            syncSend();
+            form.requestSubmit();
+        });
+    });
+
+    if (clearButton) {
+        clearButton.addEventListener('click', async function () {
+            if (!window.confirm('Xoá toàn bộ cuộc trò chuyện này? Không khôi phục được.')) {
+                return;
+            }
+            clearButton.disabled = true;
+            try {
+                const response = await fetch("{% url 'ai_assistant:chat_clear' %}", {
+                    method: 'POST',
+                    headers: {'X-CSRFToken': '{{ csrf_token }}'}
+                });
+                if (!response.ok) {
+                    throw new Error('Không xoá được cuộc trò chuyện. Hãy thử lại.');
+                }
+                window.location.reload();
+            } catch (error) {
+                clearButton.disabled = false;
+                showError(error.message);
+            }
+        });
+    }
+
+    form.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        if (busy) return;
+        const message = input.value.trim();
+        if (!message) return;
+        errorBox.classList.add('hidden');
+        errorBox.textContent = '';
+        append(message, 'user');
+        input.value = '';
+        resizeInput();
+        setBusy(true);
+        const pending = appendTyping();
+        scrollToBottom();
+
+        const controller = new AbortController();
+        let watchdog = null;
+        let replyText = '';
+        let streamError = null;
+
+        // Đồng hồ chỉ canh khoảng lặng: câu trả lời dài không bị cắt oan.
+        function armWatchdog() {
+            clearTimeout(watchdog);
+            watchdog = setTimeout(function () { controller.abort(); }, 30000);
+        }
+
+        function settle() {
+            pending.classList.remove('chat-bubble--typing');
+            pending.removeAttribute('aria-label');
+            pending.textContent = replyText;
+        }
+
+        armWatchdog();
+        try {
+            const response = await fetch("{% url 'ai_assistant:chat_stream' %}", {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': '{{ csrf_token }}'
+                },
+                body: JSON.stringify({ message: message }),
+                signal: controller.signal
+            });
+
+            if (!response.ok) {
+                const raw = await response.text();
+                let data = {};
+                try {
+                    data = raw ? JSON.parse(raw) : {};
+                } catch (parseError) {
+                    data = {};
+                }
+                throw new Error(data.message || 'Không gửi được câu hỏi.');
+            }
+            if (!response.body || typeof response.body.getReader !== 'function') {
+                throw new Error('Trình duyệt không hỗ trợ phản hồi dạng stream. Hãy cập nhật trình duyệt.');
+            }
+
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            let firstDelta = true;
+
+            while (streamError === null) {
+                const step = await reader.read();
+                if (step.done) break;
+                buffer += decoder.decode(step.value, {stream: true});
+                let split = buffer.indexOf('\n\n');
+                while (split !== -1) {
+                    const frame = buffer.slice(0, split);
+                    buffer = buffer.slice(split + 2);
+                    const parsed = parseStreamFrame(frame);
+                    if (parsed && parsed.name === 'error') {
+                        streamError = parsed.payload.message || 'AI gặp lỗi khi trả lời.';
+                    } else if (parsed && typeof parsed.payload.delta === 'string') {
+                        if (firstDelta) {
+                            pending.classList.remove('chat-bubble--typing');
+                            pending.removeAttribute('aria-label');
+                            firstDelta = false;
+                        }
+                        replyText += parsed.payload.delta;
+                        pending.textContent = replyText;
+                        scrollToBottom();
+                        armWatchdog();
+                    }
+                    split = buffer.indexOf('\n\n');
+                }
+            }
+
+            if (streamError !== null) {
+                reader.cancel().catch(function () {});
+                throw new Error(streamError);
+            }
+            if (!replyText.trim()) {
+                throw new Error('AI không trả lời nội dung nào. Hãy thử lại.');
+            }
+            settle();
+        } catch (error) {
+            if (replyText) {
+                settle();
+            } else {
+                pending.remove();
+            }
+            if (error.name === 'AbortError') {
+                showError('AI phản hồi quá lâu. Hãy thử lại với câu hỏi ngắn hơn.');
+            } else {
+                showError(error.message);
+            }
+        } finally {
+            clearTimeout(watchdog);
+            setBusy(false);
+            input.focus();
+        }
+    });
+
+    resizeInput();
+    syncSend();
+    scrollToBottom();
+})();
+</script>
+{% endblock %}

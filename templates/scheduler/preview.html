@@ -1,0 +1,63 @@
+{% extends 'base.html' %}
+{% block title %}Xem trước lịch – StudyFlow{% endblock %}
+{% block content %}
+<div class="page-stack">
+    <div>
+        <a class="back-link" href="{% url 'scheduler:calendar' %}">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path></svg>
+            Quay lại lịch
+        </a>
+        <div class="page-head">
+            <h1>Xem trước lịch</h1>
+            <p class="page-head__sub">{{ proposals|length }} khung học đề xuất trong {{ days_ahead }} ngày · mỗi khối tối đa {{ block_minutes }} phút, nghỉ {{ break_minutes }} phút.</p>
+        </div>
+    </div>
+
+    <section class="card card--pad-lg stack">
+        <p class="section-meta">Chưa có gì được lưu. Bấm "Áp dụng lịch này" để ghi đè các khung tự động hiện tại (khung đã khóa được giữ nguyên).</p>
+        {% if proposals %}
+        <table class="data-table">
+            <thead>
+                <tr><th>Công việc</th><th>Thời gian</th><th>Phút</th></tr>
+            </thead>
+            <tbody>
+                {% for item in proposals %}
+                <tr>
+                    <td>{{ item.title }}</td>
+                    <td>{{ item.start_time|date:'D d/m H:i' }} – {{ item.end_time|date:'H:i' }}</td>
+                    <td>{{ item.minutes }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+        <p class="empty-state">Không còn công việc nào cần xếp trong cửa sổ lập lịch.</p>
+        {% endif %}
+        <div class="form-actions">
+            <form method="post" action="{% url 'scheduler:auto_schedule' %}" data-loading-form>
+                {% csrf_token %}
+                <button class="btn btn--primary" type="submit">Áp dụng lịch này</button>
+            </form>
+            <a class="btn btn--secondary" href="{% url 'scheduler:calendar' %}">Hủy</a>
+        </div>
+    </section>
+
+    {% if schedule_report %}
+    <section class="card card--pad-lg stack">
+        <div>
+            <h2 class="section-title">Công việc chưa đủ lịch trước deadline</h2>
+            <p class="section-meta">Điều chỉnh lịch bận, giảm phạm vi hoặc tăng mục tiêu học/ngày nếu thời gian không đủ.</p>
+        </div>
+        {% for item in schedule_report %}
+        <div class="calendar-report-row">
+            <div>
+                <p class="calendar-report-row__title">{{ item.title }}</p>
+                <p class="calendar-report-row__reason">{{ item.reason }}</p>
+            </div>
+            <span class="calendar-report-row__missing">Thiếu {{ item.missing_minutes }} phút</span>
+        </div>
+        {% endfor %}
+    </section>
+    {% endif %}
+</div>
+{% endblock %}

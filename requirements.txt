@@ -29,6 +29,10 @@ cryptography>=42.0.0
 gunicorn>=21.2.0
 whitenoise>=6.6.0
 
+# Operations (bật qua biến môi trường)
+sentry-sdk[django]>=2.0.0
+django-storages[s3]>=1.14.0
+
 # FastAPI AI Service
 fastapi>=0.110.0
 uvicorn[standard]>=0.28.0

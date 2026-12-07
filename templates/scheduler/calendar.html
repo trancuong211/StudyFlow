@@ -16,9 +16,23 @@
             <a class="btn btn--secondary btn--sm" href="{% url 'calendar_sync:settings' %}">Google Calendar</a>
             <a class="btn btn--secondary btn--sm" href="{% url 'scheduler:block_create' %}">Thêm khung học</a>
             <a class="btn btn--secondary btn--sm" href="{% url 'scheduler:export_ics' %}" title="Tải lịch học xuống dưới dạng tệp iCalendar (.ics)">Tải lịch xuống</a>
+            <form method="post" action="{% url 'scheduler:preview_schedule' %}" data-loading-form>
+                {% csrf_token %}
+                <button class="btn btn--secondary btn--sm" type="submit">Xem trước lịch</button>
+            </form>
             <form method="post" action="{% url 'scheduler:auto_schedule' %}" data-loading-form>
                 {% csrf_token %}
                 <button class="btn btn--primary btn--sm" type="submit">Tự động sắp lịch tuần</button>
+            </form>
+            {% if has_undo %}
+            <form method="post" action="{% url 'scheduler:undo_schedule' %}">
+                {% csrf_token %}
+                <button class="btn btn--secondary btn--sm" type="submit">Hoàn tác xếp lịch</button>
+            </form>
+            {% endif %}
+            <form method="post" action="{% url 'scheduler:reschedule_missed' %}">
+                {% csrf_token %}
+                <button class="btn btn--secondary btn--sm" type="submit">Dời khung đã lỡ</button>
             </form>
         </div>
     </div>
@@ -88,12 +102,12 @@ document.addEventListener('DOMContentLoaded', () => {
         buttonText:{today:'Hôm nay',week:'Tuần',day:'Ngày',month:'Tháng'},
         locale:'vi', timeZone:'{{ user.timezone|escapejs }}', firstDay:1, slotMinTime:'00:00:00', slotMaxTime:'24:00:00',
         scrollTime:'{{ user.study_start_hour|stringformat:"02d" }}:00:00',
-        allDaySlot:true, editable:true, eventResizableFromStart:true, height:Math.max(480, window.innerHeight-280),
+        allDaySlot:true, editable:true, selectable:true, selectMirror:true, eventResizableFromStart:true, height:Math.max(480, window.innerHeight-280),
         windowResize:() => calendar.setOption('height', Math.max(480, window.innerHeight-280)),
         events:'{% url "scheduler:api_events" %}',
         loading: loading => { if (loading) {status.textContent='Đang tải lịch…';status.classList.remove('hidden');} else if(status.textContent==='Đang tải lịch…') status.classList.add('hidden'); },
         eventSourceFailure:() => error('Không thể tải lịch. Kiểm tra kết nối và tải lại trang.'),
-        eventDrop:updateTime, eventResize:updateTime,
+        eventDrop:updateTime, eventResize:updateTime, select:createBlock,
         eventDidMount:info => {info.el.setAttribute('tabindex','0');info.el.setAttribute('aria-label',info.event.title);info.el.addEventListener('keydown',e=>{if(e.key==='Enter')openEvent(info.event);});},
         eventClick:info => openEvent(info.event)
     });
@@ -103,6 +117,15 @@ document.addEventListener('DOMContentLoaded', () => {
             await post('/scheduler/api/block/'+info.event.id+'/update/', {start:info.event.start.toISOString(),end:info.event.end?.toISOString(),lock_on_edit:true});
             status.classList.add('hidden');calendar.refetchEvents();
         } catch(e) {info.revert();error(e.message);}
+    }
+    async function createBlock(info) {
+        if (info.allDay) { calendar.unselect(); error('Hãy kéo chọn trong khung giờ cụ thể để tạo khung học.'); return; }
+        const title = prompt('Tên khung học', 'Khung học');
+        if (title === null) { calendar.unselect(); return; }
+        try {
+            await post('/scheduler/api/block/create/', {start:info.start.toISOString(), end:info.end.toISOString(), title});
+            status.classList.add('hidden'); calendar.unselect(); calendar.refetchEvents();
+        } catch(e) { calendar.unselect(); error(e.message); }
     }
     function openEvent(event) {
         selected=event;

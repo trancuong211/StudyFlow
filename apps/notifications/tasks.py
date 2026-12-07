@@ -54,27 +54,51 @@ def send_due_reminders():
         .exclude(status="COMPLETED")
         .filter(
             deadline__gte=now - timedelta(days=7),
-            deadline__lte=now + timedelta(hours=24),
+            deadline__lte=now + timedelta(days=7),
         )
         .select_related("user")
     ):
         seconds = (task.deadline - now).total_seconds()
-        kind = "overdue" if seconds <= 0 else "1h" if seconds <= 3600 else "24h"
+        if seconds <= 0:
+            kind = "overdue"
+        elif seconds <= 3600:
+            kind = "1h"
+        elif seconds <= 86400:
+            kind = "24h"
+        else:
+            kind = None
         local = timezone.localtime(task.deadline, user_zone(task.user)).strftime(
             "%H:%M %d/%m/%Y"
         )
-        title = ("Đã quá hạn: " if kind == "overdue" else "Sắp đến hạn: ") + task.title
-        item, created = Notification.objects.get_or_create(
-            dedup_key=f"deadline:{task.pk}:{task.deadline.isoformat()}:{kind}",
-            defaults={
-                "user": task.user,
-                "task": task,
-                "title": title[:200],
-                "content": f"{task.title}\nDeadline: {local}. Hãy kiểm tra tiến độ và kế hoạch học.",
-            },
-        )
-        created_count += int(created)
-        deliver(item)
+        if kind:
+            title = ("Đã quá hạn: " if kind == "overdue" else "Sắp đến hạn: ") + task.title
+            item, created = Notification.objects.get_or_create(
+                dedup_key=f"deadline:{task.pk}:{task.deadline.isoformat()}:{kind}",
+                defaults={
+                    "user": task.user,
+                    "task": task,
+                    "title": title[:200],
+                    "content": f"{task.title}\nDeadline: {local}. Hãy kiểm tra tiến độ và kế hoạch học.",
+                },
+            )
+            created_count += int(created)
+            deliver(item)
+        custom = task.reminder_lead_minutes
+        if custom and seconds > 0 and seconds <= custom * 60:
+            item, created = Notification.objects.get_or_create(
+                dedup_key=f"deadline:{task.pk}:{task.deadline.isoformat()}:custom{custom}",
+                defaults={
+                    "user": task.user,
+                    "task": task,
+                    "title": ("Sắp đến hạn: " + task.title)[:200],
+                    "content": (
+                        f"{task.title}\nCòn khoảng {custom} phút tới deadline {local}. "
+                        "Đây là nhắc tùy chỉnh của bạn."
+                    ),
+                },
+            )
+            created_count += int(created)
+            deliver(item)
     for block in (
         ScheduleBlock.objects.filter(
             user__is_active=True,

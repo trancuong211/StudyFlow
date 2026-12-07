@@ -1,0 +1,32 @@
+{% extends 'base.html' %}
+
+{% block title %}Bật xác thực 2 lớp – StudyFlow{% endblock %}
+
+{% block content %}
+<div class="page-stack">
+    <div class="page-head">
+        <h1>Bật xác thực 2 lớp</h1>
+        <p class="page-head__sub">Thêm khoá vào ứng dụng xác thực (Google Authenticator, Authy, 1Password…).</p>
+    </div>
+
+    <div class="card card--pad-lg stack">
+        <p>Khoá thủ công: <code>{{ secret }}</code></p>
+        <p class="page-head__sub">Hoặc mở liên kết: <a class="auth-link" href="{{ uri }}">{{ uri }}</a></p>
+
+        <form method="post" class="form">
+            {% csrf_token %}
+            {% for field in form %}
+            <div class="field{% if field.errors %} has-error{% endif %}">
+                <label class="field__label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                {{ field }}
+                {% if field.errors %}<div class="field__error">{{ field.errors }}</div>{% endif %}
+            </div>
+            {% endfor %}
+            <div class="form-actions">
+                <button class="btn btn--primary" type="submit">Xác nhận và bật</button>
+                <a class="btn btn--secondary" href="{% url 'accounts:profile' %}">Hủy</a>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

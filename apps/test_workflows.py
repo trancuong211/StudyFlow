@@ -37,6 +37,13 @@ class HTTPWorkflowTests(TestCase):
             "password1": "SecureOrbit2026!", "password2": "SecureOrbit2026!",
         })
         self.assertEqual(response.status_code, 302)
+        self.assertFalse(get_user_model().objects.filter(username="new-student").exists())
+        token = re.search(r"/accounts/register/verify/([^/]+)/", response.url).group(1)
+        code = re.search(r"\b(\d{6})\b", mail.outbox[-1].body).group(1)
+        response = self.client.post(
+            reverse("accounts:register_verify", kwargs={"token": token}), {"code": code}
+        )
+        self.assertEqual(response.status_code, 302)
         student = get_user_model().objects.get(username="new-student")
         self.assertEqual(self.client.session["_auth_user_id"], str(student.pk))
         self.assertFalse(student.is_staff)

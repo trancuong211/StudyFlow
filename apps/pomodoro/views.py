@@ -1,16 +1,18 @@
 import json
 from datetime import timedelta
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.http import JsonResponse
-from django.shortcuts import render, get_object_or_404
+from django.shortcuts import render, get_object_or_404, redirect
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 from apps.tasks.models import Task
 from apps.scheduler.progress import refresh_scheduled
-from .models import PomodoroSession
+from .forms import StudyLogForm
+from .models import PomodoroSession, StudyLog
 
 DURATIONS = {'WORK': 25, 'SHORT_BREAK': 5, 'LONG_BREAK': 15}
 
@@ -139,3 +141,49 @@ def api_record_session(request):
         return api_control(request, pk, 'finish')
     except (ValueError, TypeError, AttributeError):
         return JsonResponse({'status': 'error', 'message': 'Dữ liệu không hợp lệ.'}, status=400)
+
+
+@login_required
+def study_log_list(request):
+    logs = StudyLog.objects.filter(user=request.user).select_related('task', 'course')
+    total = sum(log.minutes for log in logs)
+    return render(request, 'pomodoro/study_logs.html', {'logs': logs, 'total_minutes': total})
+
+
+@login_required
+def study_log_create(request):
+    form = StudyLogForm(
+        request.POST if request.method == 'POST' else None, user=request.user
+    )
+    if request.method == 'POST' and form.is_valid():
+        log = form.save()
+        if log.task_id:
+            refresh_scheduled(log.task)
+        messages.success(request, f'Đã ghi nhận {log.minutes} phút học.')
+        return redirect('pomodoro:study_logs')
+    return render(
+        request,
+        'shared/form.html',
+        {
+            'form': form,
+            'title': 'Ghi giờ học thủ công',
+            'back_url': 'pomodoro:study_logs',
+        },
+    )
+
+
+@login_required
+def study_log_delete(request, pk):
+    item = get_object_or_404(StudyLog, pk=pk, user=request.user)
+    if request.method == 'POST':
+        task = item.task
+        item.delete()
+        if task:
+            refresh_scheduled(task)
+        messages.success(request, 'Đã xóa giờ học.')
+        return redirect('pomodoro:study_logs')
+    return render(
+        request,
+        'shared/delete.html',
+        {'item': item, 'back_url': 'pomodoro:study_logs'},
+    )

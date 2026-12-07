@@ -38,5 +38,29 @@
             </form>
         </div>
     </div>
+
+    <div class="card card--pad-lg stack">
+        <h2>Bảo mật & dữ liệu</h2>
+        <p class="page-head__sub">
+            Xác thực 2 lớp: <strong>{% if user.two_factor_enabled %}Đang bật{% else %}Đang tắt{% endif %}</strong>
+        </p>
+        {% if user.two_factor_enabled %}
+        <form method="post" action="{% url 'accounts:two_factor_disable' %}" class="filter-form">
+            {% csrf_token %}
+            <div class="field">
+                <label class="field__label" for="disable-2fa-password">Mật khẩu hiện tại để tắt</label>
+                <input id="disable-2fa-password" class="input" type="password" name="password" required autocomplete="current-password">
+            </div>
+            <button class="btn btn--secondary" type="submit">Tắt xác thực 2 lớp</button>
+        </form>
+        {% else %}
+        <div><a class="btn btn--secondary btn--sm" href="{% url 'accounts:two_factor_setup' %}">Bật xác thực 2 lớp</a></div>
+        {% endif %}
+
+        <div class="page-head__actions">
+            <a class="btn btn--secondary btn--sm" href="{% url 'accounts:export' %}">Xuất dữ liệu (JSON)</a>
+            <a class="link-danger" href="{% url 'accounts:delete' %}">Xoá tài khoản</a>
+        </div>
+    </div>
 </div>
 {% endblock %}

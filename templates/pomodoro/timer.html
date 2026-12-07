@@ -8,6 +8,11 @@
         <p class="page-head__eyebrow">Tập trung & nghỉ ngơi</p>
         <h1>Pomodoro Timer</h1>
         <p class="page-head__sub">Làm việc tập trung 25 phút, nghỉ 5 phút để tối đa hóa hiệu suất.</p>
+        <div class="page-head__actions" style="justify-content:center; margin-top:var(--sp-3);">
+            <a class="btn btn--secondary btn--sm" href="{% url 'pomodoro:study_logs' %}">Giờ học đã ghi</a>
+            <a class="btn btn--secondary btn--sm" href="{% url 'pomodoro:study_log_create' %}">Ghi giờ học thủ công</a>
+            <a class="btn btn--secondary btn--sm" href="{% url 'dashboard:stats' %}">Thống kê</a>
+        </div>
     </div>
 
     <div class="card pomo-card">

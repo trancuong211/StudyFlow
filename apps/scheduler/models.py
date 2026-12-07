@@ -93,6 +93,12 @@ class BusyPeriod(models.Model):
     start_time = models.DateTimeField('Bắt đầu')
     end_time = models.DateTimeField('Kết thúc')
     repeats_weekly = models.BooleanField('Lặp lại hằng tuần', default=False)
+    repeat_weekdays = models.JSONField(
+        'Các thứ lặp (0=Thứ 2 … 6=Chủ nhật)',
+        default=list,
+        blank=True,
+        help_text='Để trống để lặp đúng thứ của ngày bắt đầu.',
+    )
     repeat_until = models.DateField('Lặp đến ngày (để trống = không giới hạn)', null=True, blank=True)
     notes = models.TextField('Ghi chú', blank=True)
 
@@ -100,8 +106,18 @@ class BusyPeriod(models.Model):
         ordering = ['start_time']
         constraints = [models.CheckConstraint(condition=Q(end_time__gt=F('start_time')), name='busy_end_after_start')]
 
+    WEEKDAY_LABELS = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật']
+
     def __str__(self):
         return self.title
+
+    @property
+    def weekday_labels(self):
+        return [
+            self.WEEKDAY_LABELS[int(day)]
+            for day in (self.repeat_weekdays or [])
+            if str(day).isdigit() and 0 <= int(day) <= 6
+        ]
 
     def clean(self):
         if self.start_time and self.end_time:
@@ -111,3 +127,38 @@ class BusyPeriod(models.Model):
                 raise ValidationError('Một lịch lặp cần ngắn hơn 7 ngày.')
             if self.repeat_until and self.repeat_until < self.start_time.date():
                 raise ValidationError('Ngày kết thúc lặp phải từ ngày bắt đầu trở đi.')
+            try:
+                invalid_weekdays = [
+                    day for day in (self.repeat_weekdays or [])
+                    if int(day) not in range(7)
+                ]
+            except (TypeError, ValueError):
+                invalid_weekdays = list(self.repeat_weekdays or [])
+            if invalid_weekdays:
+                raise ValidationError(
+                    {'repeat_weekdays': 'Thứ trong tuần phải từ 0 (Thứ 2) đến 6 (Chủ nhật).'}
+                )
+
+
+class BusyPeriodSkip(models.Model):
+    """Bỏ qua một lần lặp cụ thể của lịch bận."""
+
+    period = models.ForeignKey(
+        BusyPeriod,
+        on_delete=models.CASCADE,
+        related_name='skips',
+        verbose_name='Lịch bận',
+    )
+    occurrence_date = models.DateField('Ngày bỏ qua')
+
+    class Meta:
+        verbose_name = 'Lần lặp bị bỏ qua'
+        verbose_name_plural = 'Các lần lặp bị bỏ qua'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['period', 'occurrence_date'], name='unique_busy_skip'
+            )
+        ]
+
+    def __str__(self):
+        return f'{self.period.title} – {self.occurrence_date}'

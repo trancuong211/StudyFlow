@@ -5,8 +5,22 @@
 {% block content %}
 <div class="page-stack">
     <div class="page-head">
-        <h1>Nhắc việc</h1>
-        <p class="page-head__sub">Deadline, phiên học sắp tới và tóm tắt ngày.</p>
+        <div>
+            <h1>Nhắc việc</h1>
+            <p class="page-head__sub">Deadline, phiên học sắp tới và tóm tắt ngày.</p>
+        </div>
+        {% if notifications %}
+        <div class="page-head__actions">
+            <form method="post" action="{% url 'notifications:read_all' %}">
+                {% csrf_token %}
+                <button class="btn btn--secondary btn--sm" type="submit">Đọc tất cả</button>
+            </form>
+            <form method="post" action="{% url 'notifications:delete_all' %}" onsubmit="return confirm('Xoá tất cả thông báo?');">
+                {% csrf_token %}
+                <button class="btn btn--danger btn--sm" type="submit">Xoá tất cả</button>
+            </form>
+        </div>
+        {% endif %}
     </div>
 
     <div class="notification-list">
@@ -32,6 +46,11 @@
                     <button class="btn btn--secondary btn--sm" type="submit">Đánh dấu đã đọc</button>
                 </form>
                 {% endif %}
+
+                <form method="post" action="{% url 'notifications:delete' item.pk %}">
+                    {% csrf_token %}
+                    <button class="btn btn--ghost btn--sm" type="submit">Xoá</button>
+                </form>
             </div>
         </article>
         {% empty %}

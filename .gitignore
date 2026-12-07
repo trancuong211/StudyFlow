@@ -44,10 +44,13 @@ staticfiles/
 # Celery
 celerybeat-schedule
 celerybeat.pid
+backups/
 
-# IDE
+# IDE / tooling caches
 .idea/
 .vscode/
+.ruff_cache/
+.superpowers/
 *.swp
 *.swo
 

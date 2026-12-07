@@ -7,8 +7,11 @@ from django.db import transaction
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 
+from apps.courses.models import Course
+from apps.tasks.models import Task
+
 from .forms import ResourceForm
-from .models import StudyResource
+from .models import MAX_STORAGE_BYTES, StudyResource, storage_used
 
 
 @login_required
@@ -17,13 +20,36 @@ def resource_list(request):
         "course", "task"
     )
     query = request.GET.get("q", "").strip()[:200]
+    course_id = request.GET.get("course", "").strip()
+    task_id = request.GET.get("task", "").strip()
+    kind = request.GET.get("kind", "").strip()
     if query:
         items = items.filter(title__icontains=query)
+    if course_id.isdigit():
+        items = items.filter(course_id=int(course_id))
+    if task_id.isdigit():
+        items = items.filter(task_id=int(task_id))
+    if kind == "file":
+        items = items.exclude(file="")
+    elif kind == "link":
+        items = items.filter(file="")
     page_obj = Paginator(items, 20).get_page(request.GET.get("page"))
+    used = storage_used(request.user)
     return render(
         request,
         "resources/list.html",
-        {"resources": page_obj, "page_obj": page_obj, "query": query},
+        {
+            "resources": page_obj,
+            "page_obj": page_obj,
+            "query": query,
+            "courses": Course.objects.filter(user=request.user),
+            "tasks": Task.objects.filter(user=request.user),
+            "course_id": course_id,
+            "task_id": task_id,
+            "kind": kind,
+            "storage_used": used,
+            "storage_percent": min(100, round(used * 100 / MAX_STORAGE_BYTES)),
+        },
     )
 
 

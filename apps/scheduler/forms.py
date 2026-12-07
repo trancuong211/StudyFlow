@@ -6,7 +6,40 @@ from .availability import recurring_intervals
 from .models import BusyPeriod, ScheduleBlock
 
 
+class IcsImportForm(forms.Form):
+    file = forms.FileField(
+        label='Tệp .ics',
+        help_text='Chỉ nhập các sự kiện đơn (không có lặp phức tạp) làm lịch bận.',
+    )
+
+    def clean_file(self):
+        upload = self.cleaned_data['file']
+        if upload.size > 2 * 1024 * 1024:
+            raise ValidationError('Tệp ICS tối đa 2 MB.')
+        if not upload.name.lower().endswith('.ics'):
+            raise ValidationError('Hãy chọn tệp có đuôi .ics.')
+        return upload
+
+
 class BusyPeriodForm(forms.ModelForm):
+    WEEKDAY_CHOICES = [
+        (0, 'Thứ 2'),
+        (1, 'Thứ 3'),
+        (2, 'Thứ 4'),
+        (3, 'Thứ 5'),
+        (4, 'Thứ 6'),
+        (5, 'Thứ 7'),
+        (6, 'Chủ nhật'),
+    ]
+    repeat_weekdays = forms.TypedMultipleChoiceField(
+        label='Các thứ lặp',
+        choices=WEEKDAY_CHOICES,
+        coerce=int,
+        required=False,
+        widget=forms.CheckboxSelectMultiple,
+        help_text='Chỉ áp dụng khi bật lặp hằng tuần. Để trống = lặp đúng thứ của ngày bắt đầu.',
+    )
+
     class Meta:
         model = BusyPeriod
         fields = [
@@ -14,6 +47,7 @@ class BusyPeriodForm(forms.ModelForm):
             "start_time",
             "end_time",
             "repeats_weekly",
+            "repeat_weekdays",
             "repeat_until",
             "notes",
         ]
@@ -31,11 +65,19 @@ class BusyPeriodForm(forms.ModelForm):
     def __init__(self, *args, user, **kwargs):
         super().__init__(*args, **kwargs)
         self.instance.user = user
+        if not self.is_bound and self.instance.pk:
+            self.initial["repeat_weekdays"] = self.instance.repeat_weekdays or []
 
     def clean(self):
         data = super().clean()
         if data.get("start_time") and data.get("end_time"):
-            for field in ("start_time", "end_time", "repeats_weekly", "repeat_until"):
+            for field in (
+                "start_time",
+                "end_time",
+                "repeats_weekly",
+                "repeat_weekdays",
+                "repeat_until",
+            ):
                 setattr(self.instance, field, data.get(field))
             if self.instance.end_time > self.instance.start_time:
                 for block in ScheduleBlock.objects.filter(

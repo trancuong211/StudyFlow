@@ -70,6 +70,26 @@
             </div>
 
             <div class="form-grid">
+                <div class="field{% if form.recurrence.errors %} has-error{% endif %}">
+                    <label for="id_recurrence" class="field__label">Lặp lại</label>
+                    {{ form.recurrence }}
+                    {% if form.recurrence.errors %}<div class="field__error">{{ form.recurrence.errors }}</div>{% endif %}
+                </div>
+                <div class="field{% if form.recurrence_until.errors %} has-error{% endif %}">
+                    <label for="id_recurrence_until" class="field__label">Lặp đến ngày</label>
+                    {{ form.recurrence_until }}
+                    {% if form.recurrence_until.errors %}<div class="field__error">{{ form.recurrence_until.errors }}</div>{% endif %}
+                </div>
+            </div>
+
+            <div class="field{% if form.reminder_lead_minutes.errors %} has-error{% endif %}">
+                <label for="id_reminder_lead_minutes" class="field__label">Nhắc trước deadline (phút)</label>
+                {{ form.reminder_lead_minutes }}
+                {% if form.reminder_lead_minutes.help_text %}<p class="field__hint">{{ form.reminder_lead_minutes.help_text }}</p>{% endif %}
+                {% if form.reminder_lead_minutes.errors %}<div class="field__error">{{ form.reminder_lead_minutes.errors }}</div>{% endif %}
+            </div>
+
+            <div class="form-grid">
                 <div class="field{% if form.deadline.errors %} has-error{% endif %}">
                     <label for="id_deadline" class="field__label">Hạn chót (Deadline) <span class="req">*</span></label>
                     {{ form.deadline }}
@@ -94,5 +114,49 @@
             </div>
         </form>
     </div>
+
+    {% if task %}
+    <div class="card card--pad-lg">
+        <div class="card__head">
+            <h2 class="card__title">Việc con / checklist</h2>
+            <span class="badge">{{ task.progress_percent }}% hoàn thành</span>
+        </div>
+        {% for item in subtasks %}
+        <div class="list-row">
+            <div class="list-row__main">
+                <form method="post" action="{% url 'tasks:subtask_toggle' item.pk %}">
+                    {% csrf_token %}
+                    <button type="submit" class="task-check{% if item.is_done %} is-done{% endif %}" aria-label="Đổi trạng thái việc con">
+                        {% if item.is_done %}<svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"></path></svg>{% endif %}
+                    </button>
+                </form>
+                <div class="list-row__body">
+                    <span class="list-row__title{% if item.is_done %} is-done{% endif %}">{{ item.title }}</span>
+                </div>
+            </div>
+            <div class="list-row__actions">
+                <form method="post" action="{% url 'tasks:subtask_delete' item.pk %}">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn--danger-ghost btn--sm">Xóa</button>
+                </form>
+            </div>
+        </div>
+        {% empty %}
+        <p class="section-meta">Chưa có việc con. Chia nhỏ công việc để theo dõi tiến độ.</p>
+        {% endfor %}
+        <form method="post" action="{% url 'tasks:breakdown' task.pk %}" style="margin-top:var(--sp-3);">
+            {% csrf_token %}
+            <button type="submit" class="btn btn--secondary btn--sm">Gợi ý việc con (AI)</button>
+        </form>
+        <form method="post" action="{% url 'tasks:subtask_create' task.pk %}" class="filter-form" style="margin-top:var(--sp-3);">
+            {% csrf_token %}
+            <div class="field">
+                <label for="subtask-title" class="field__label">Thêm việc con</label>
+                <input id="subtask-title" name="title" class="input" maxlength="200" placeholder="VD: Đọc chương 3, làm đề cương...">
+            </div>
+            <button type="submit" class="btn btn--secondary">Thêm</button>
+        </form>
+    </div>
+    {% endif %}
 </div>
 {% endblock %}

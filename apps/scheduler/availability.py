@@ -4,7 +4,10 @@ from apps.accounts.timezones import user_zone
 
 
 def recurring_intervals(period, start, end):
-    """Expand weekly events in the owner's timezone, including boundary overlaps."""
+    """Expand weekly events in the owner's timezone, including boundary overlaps.
+
+    Supports custom weekdays and one-off skipped occurrences.
+    """
     if not period.repeats_weekly:
         return (
             [(period.start_time, period.end_time)]
@@ -16,18 +19,35 @@ def recurring_intervals(period, start, end):
     original_end = period.end_time.astimezone(zone)
     duration = original_end.replace(tzinfo=None) - original_start.replace(tzinfo=None)
     first_day = original_start.date()
-    weeks = max(0, ((start.astimezone(zone).date() - first_day).days // 7) - 1)
-    current = first_day + timedelta(weeks=weeks)
-    intervals = []
-    while current <= end.astimezone(zone).date():
-        if period.repeat_until and current > period.repeat_until:
-            break
-        local_start = datetime.combine(current, original_start.timetz()).replace(
-            tzinfo=zone
+    start_day = start.astimezone(zone).date()
+    end_day = end.astimezone(zone).date()
+    try:
+        weekdays = sorted(
+            {int(day) for day in (period.repeat_weekdays or [original_start.weekday()])}
         )
-        local_end = (local_start.replace(tzinfo=None) + duration).replace(tzinfo=zone)
-        if local_start < end and local_end > start:
-            intervals.append((local_start, local_end))
+    except (TypeError, ValueError):
+        weekdays = [original_start.weekday()]
+    weekdays = [day for day in weekdays if 0 <= day <= 6] or [original_start.weekday()]
+    skip_dates = set(period.skips.values_list('occurrence_date', flat=True))
+    offset = (start_day - first_day).days
+    base = first_day + timedelta(weeks=max(0, offset // 7 - 1))
+    current = base - timedelta(days=base.weekday())
+    intervals = []
+    while current <= end_day:
+        for weekday in weekdays:
+            day = current + timedelta(days=weekday)
+            if day < first_day:
+                continue
+            if period.repeat_until and day > period.repeat_until:
+                continue
+            if day in skip_dates:
+                continue
+            local_start = datetime.combine(day, original_start.timetz()).replace(
+                tzinfo=zone
+            )
+            local_end = (local_start.replace(tzinfo=None) + duration).replace(tzinfo=zone)
+            if local_start < end and local_end > start:
+                intervals.append((local_start, local_end))
         current += timedelta(days=7)
     return intervals
 

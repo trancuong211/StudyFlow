@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+
+{% block title %}Xác thực 2 lớp – StudyFlow{% endblock %}
+
+{% block content %}
+<div class="auth-wrap">
+    <div class="card card--pad-lg auth-card">
+        <h1>Xác thực 2 lớp</h1>
+        <p class="page-head__sub">Nhập mã 6 số từ ứng dụng xác thực của bạn.</p>
+        <form method="post" class="form">
+            {% csrf_token %}
+            {% for field in form %}
+            <div class="field{% if field.errors %} has-error{% endif %}">
+                <label class="field__label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                {{ field }}
+                {% if field.errors %}<div class="field__error">{{ field.errors }}</div>{% endif %}
+            </div>
+            {% endfor %}
+            <button class="btn btn--primary" type="submit">Xác nhận</button>
+        </form>
+    </div>
+</div>
+{% endblock %}

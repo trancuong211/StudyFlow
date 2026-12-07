@@ -5,6 +5,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}StudyFlow – Quản lý học tập thông minh{% endblock %}</title>
+    <link rel="manifest" href="{% url 'dashboard:manifest' %}">
+    <meta name="theme-color" content="#0f172a">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="StudyFlow">
     <script>
         (function () {
             try {
@@ -70,6 +74,13 @@
     {% endif %}
 
     <script src="{% static 'js/ui.js' %}"></script>
+    <script>
+        if ("serviceWorker" in navigator) {
+            window.addEventListener("load", function () {
+                navigator.serviceWorker.register("{% url 'dashboard:service_worker' %}").catch(function () {});
+            });
+        }
+    </script>
     {% block extra_js %}{% endblock %}
 </body>
 </html>

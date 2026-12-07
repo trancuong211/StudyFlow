@@ -1,6 +1,57 @@
 from django.db import models
 from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator, MaxValueValidator
 from apps.tasks.models import Task
+
+
+class StudyLog(models.Model):
+    """Thời gian học ghi tay, dùng khi người dùng không chạy Pomodoro."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='study_logs',
+        verbose_name='Người dùng',
+    )
+    task = models.ForeignKey(
+        Task,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='study_logs',
+        verbose_name='Công việc',
+    )
+    course = models.ForeignKey(
+        'courses.Course',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='study_logs',
+        verbose_name='Môn học',
+    )
+    minutes = models.PositiveIntegerField(
+        'Số phút đã học',
+        validators=[MinValueValidator(1), MaxValueValidator(24 * 60)],
+    )
+    studied_on = models.DateField('Ngày học')
+    note = models.CharField('Ghi chú', max_length=255, blank=True)
+    created_at = models.DateTimeField('Ngày tạo', auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Giờ học ghi tay'
+        verbose_name_plural = 'Danh sách giờ học ghi tay'
+        ordering = ['-studied_on', '-created_at']
+
+    def __str__(self):
+        return f'{self.studied_on} – {self.minutes} phút'
+
+    def clean(self):
+        if self.task and self.task.user_id != self.user_id:
+            raise ValidationError('Công việc không thuộc tài khoản của bạn.')
+        if self.course and self.course.user_id != self.user_id:
+            raise ValidationError('Môn học không thuộc tài khoản của bạn.')
+
 
 class PomodoroSession(models.Model):
     """
