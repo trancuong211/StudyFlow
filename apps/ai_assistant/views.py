@@ -15,9 +15,10 @@ from kombu.exceptions import OperationalError as BrokerConnectionError
 
 from .forms import AIConfigurationForm
 from .history import history_block, recent_messages, record_message
+from .intent import is_schedule_request
 from .model_catalog import TIER_LABELS, classify_model_tier, detect_key_tier, sort_models
 from .models import AIConfiguration, AIInsight, ChatMessage
-from .plan import plan_prompt_block
+from .plan import build_plan, plan_prompt_block
 from .services import AIServiceBridge, habit_analysis
 from .tasks import generate_daily_summary, generate_deadline_insight
 
@@ -416,8 +417,9 @@ def chat_message(request):
     message, config, error = _chat_preflight(request)
     if error is not None:
         return error
+    plan = _schedule_plan(request.user, message)
     # Prompt dựng trước khi ghi câu hỏi, nếu không câu hỏi lặp lại trong lịch sử.
-    prompt = _chat_prompt(request.user, message)
+    prompt = _chat_prompt(request.user, message, plan=plan)
     record_message(request.user, ChatMessage.Role.USER, message)
 
     def parse(content):
@@ -440,8 +442,18 @@ def chat_message(request):
                 reason, config.get_model_name()
             ),
         }, status=502)
-    record_message(request.user, ChatMessage.Role.ASSISTANT, data['reply'])
-    return JsonResponse({'status': 'success', 'reply': data['reply']})
+    saved = record_message(
+        request.user,
+        ChatMessage.Role.ASSISTANT,
+        data['reply'],
+        metadata={'plan': plan} if plan else None,
+    )
+    payload = {'status': 'success', 'reply': data['reply']}
+    if plan is not None:
+        payload['plan'] = plan
+    if saved is not None:
+        payload['message_id'] = saved.pk
+    return JsonResponse(payload)
 
 
 @login_required
@@ -451,12 +463,16 @@ def chat_stream(request):
     message, config, error = _chat_preflight(request)
     if error is not None:
         return error
+    plan = _schedule_plan(request.user, message)
     # Prompt dựng trước khi ghi câu hỏi, nếu không câu hỏi lặp lại trong lịch sử.
-    prompt = _chat_prompt(request.user, message)
+    prompt = _chat_prompt(request.user, message, plan=plan)
     record_message(request.user, ChatMessage.Role.USER, message)
     user = request.user
+    metadata = {'plan': plan} if plan else None
 
     def event_stream():
+        if plan is not None:
+            yield _sse('plan', plan)
         parts = []
         try:
             for delta in AIServiceBridge.stream_chat(
@@ -476,16 +492,25 @@ def chat_stream(request):
                 user.pk, reason,
             )
             # Giữ lại phần chữ người dùng đã đọc, để lần sau mở trang khớp với
-            # những gì họ từng thấy.
+            # những gì họ từng thấy; thẻ kế hoạch cũng phải áp dụng được.
             if parts:
-                record_message(user, ChatMessage.Role.ASSISTANT, ''.join(parts))
-            yield 'event: error\ndata: ' + json.dumps({
+                saved = record_message(
+                    user, ChatMessage.Role.ASSISTANT, ''.join(parts),
+                    metadata=metadata,
+                )
+                if saved is not None:
+                    yield _sse('saved', {'message_id': saved.pk})
+            yield _sse('error', {
                 'message': AIServiceBridge.failure_message(
                     reason, config.get_model_name()
                 ),
-            }, ensure_ascii=False) + '\n\n'
+            })
             return
-        record_message(user, ChatMessage.Role.ASSISTANT, ''.join(parts))
+        saved = record_message(
+            user, ChatMessage.Role.ASSISTANT, ''.join(parts), metadata=metadata
+        )
+        if saved is not None:
+            yield _sse('saved', {'message_id': saved.pk})
         yield 'event: done\ndata: {}\n\n'
 
     response = StreamingHttpResponse(
@@ -503,6 +528,25 @@ def chat_clear(request):
     """Xoá toàn bộ lịch sử chat của chính người dùng hiện tại."""
     ChatMessage.objects.filter(user=request.user).delete()
     return JsonResponse({'status': 'success'})
+
+
+def _sse(event, payload):
+    return f'event: {event}\ndata: ' + json.dumps(
+        payload, ensure_ascii=False
+    ) + '\n\n'
+
+
+def _schedule_plan(user, message):
+    """Kế hoạch đề xuất, hoặc None khi câu hỏi không đòi xếp lịch/preview lỗi."""
+    if not is_schedule_request(message):
+        return None
+    try:
+        return build_plan(user)
+    except Exception:
+        logger.exception(
+            'Không dựng được kế hoạch đề xuất cho user_id=%s', user.pk
+        )
+        return None
 
 
 def _chat_preflight(request):

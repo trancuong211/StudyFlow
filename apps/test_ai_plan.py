@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest import mock
@@ -5,8 +6,11 @@ from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TestCase
+from django.urls import reverse
 
+from apps.ai_assistant.history import record_message
 from apps.ai_assistant.intent import is_schedule_request
+from apps.ai_assistant.models import AIConfiguration, ChatMessage
 from apps.ai_assistant.plan import (
     PLAN_REPORT_ITEMS,
     PLAN_UI_BLOCKS,
@@ -16,6 +20,22 @@ from apps.ai_assistant.plan import (
 from apps.ai_assistant.views import _chat_prompt
 
 User = get_user_model()
+
+SERVICES = 'apps.ai_assistant.services'
+
+
+def _make_config(user):
+    config = AIConfiguration.objects.create(user=user, provider='openai')
+    config.set_api_key('test-key')
+    config.save()
+    return config
+
+
+def _stream_body(response):
+    return b''.join(
+        chunk.encode('utf-8') if isinstance(chunk, str) else chunk
+        for chunk in response.streaming_content
+    ).decode('utf-8')
 
 
 class IntentTests(SimpleTestCase):
@@ -179,3 +199,155 @@ class PlanPromptTests(TestCase):
         self.assertNotIn('Kế hoạch đề xuất', prompt)
         self.assertIn('- (không có công việc đang mở)', prompt)
         self.assertEqual(prompt, _chat_prompt(self.user, 'Lên kế hoạch học cho tuần này'))
+
+
+class ChatMetadataTests(TestCase):
+    """Tin assistant mang kế hoạch để tải lại trang vẫn dựng được thẻ."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username='meta', email='meta@example.com', password='pass12345'
+        )
+
+    def test_records_metadata(self):
+        saved = record_message(
+            self.user,
+            ChatMessage.Role.ASSISTANT,
+            'Kế hoạch của bạn',
+            metadata={'plan': {'total_blocks': 2}},
+        )
+        saved.refresh_from_db()
+        self.assertEqual(saved.metadata, {'plan': {'total_blocks': 2}})
+
+    def test_metadata_defaults_to_empty_dict(self):
+        saved = record_message(self.user, ChatMessage.Role.USER, 'hỏi')
+        saved.refresh_from_db()
+        self.assertEqual(saved.metadata, {})
+
+
+class ChatPlanStreamTests(TestCase):
+    """SSE: thẻ kế hoạch đi trước chữ, message_id đi sau để bật nút Áp dụng."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username='streamplan', email='streamplan@example.com', password='pass12345'
+        )
+        self.client.force_login(self.user)
+        _make_config(self.user)
+
+    def _post(self, message, route='chat_stream'):
+        return self.client.post(
+            reverse(f'ai_assistant:{route}'),
+            data=json.dumps({'message': message}),
+            content_type='application/json',
+        )
+
+    def _empty_plan(self):
+        return {
+            'blocks': [],
+            'total_blocks': 0,
+            'total_minutes': 0,
+            'report': [],
+            'applied': False,
+        }
+
+    @mock.patch(f'{SERVICES}.AIServiceBridge.stream_chat')
+    @mock.patch('apps.ai_assistant.views.build_plan')
+    def test_plan_event_comes_before_deltas_and_saved_after(self, build, stream):
+        build.return_value = self._empty_plan()
+        stream.return_value = iter(['Xin ', 'chào'])
+
+        body = _stream_body(self._post('Lên kế hoạch học cho tuần này'))
+
+        self.assertIn('event: plan', body)
+        self.assertLess(body.index('event: plan'), body.index('"delta": "Xin "'))
+        self.assertIn('event: saved', body)
+        self.assertIn('event: done', body)
+        build.assert_called_once_with(self.user)
+
+        saved = ChatMessage.objects.filter(
+            user=self.user, role=ChatMessage.Role.ASSISTANT
+        ).latest('id')
+        self.assertEqual(saved.content, 'Xin chào')
+        self.assertEqual(saved.metadata['plan']['total_blocks'], 0)
+
+    @mock.patch(f'{SERVICES}.AIServiceBridge.stream_chat')
+    @mock.patch('apps.ai_assistant.views.build_plan')
+    def test_plain_question_has_no_plan_event(self, build, stream):
+        stream.return_value = iter(['Chào bạn'])
+
+        body = _stream_body(self._post('Có task nào quá hạn không?'))
+
+        build.assert_not_called()
+        self.assertNotIn('event: plan', body)
+        self.assertIn('event: saved', body)
+        saved = ChatMessage.objects.filter(
+            user=self.user, role=ChatMessage.Role.ASSISTANT
+        ).latest('id')
+        self.assertEqual(saved.metadata, {})
+
+    @mock.patch(f'{SERVICES}.AIServiceBridge.stream_chat')
+    @mock.patch('apps.ai_assistant.views.build_plan')
+    def test_failure_after_partial_text_still_saves_plan(self, build, stream):
+        build.return_value = self._empty_plan()
+
+        def partial():
+            yield 'Đang '
+            raise RuntimeError('boom')
+
+        stream.return_value = partial()
+
+        body = _stream_body(self._post('Xếp lại lịch giúp tôi'))
+
+        self.assertIn('event: plan', body)
+        self.assertIn('event: saved', body)
+        self.assertIn('event: error', body)
+        self.assertLess(body.index('event: saved'), body.index('event: error'))
+        saved = ChatMessage.objects.filter(
+            user=self.user, role=ChatMessage.Role.ASSISTANT
+        ).latest('id')
+        self.assertEqual(saved.content, 'Đang')
+        self.assertEqual(saved.metadata['plan']['total_blocks'], 0)
+
+    @mock.patch(f'{SERVICES}.AIServiceBridge.stream_chat')
+    @mock.patch('apps.ai_assistant.views.build_plan')
+    def test_preview_failure_falls_back_to_normal_chat(self, build, stream):
+        build.side_effect = RuntimeError('preview hỏng')
+        stream.return_value = iter(['Vẫn trả lời được'])
+
+        body = _stream_body(self._post('Xếp lại lịch giúp tôi'))
+
+        self.assertNotIn('event: plan', body)
+        self.assertIn('event: done', body)
+        self.assertIn('Vẫn trả lời được', body)
+
+    @mock.patch(f'{SERVICES}.AIServiceBridge.stream_chat')
+    @mock.patch('apps.ai_assistant.views.build_plan')
+    def test_error_before_first_delta_saves_nothing(self, build, stream):
+        build.return_value = self._empty_plan()
+        stream.side_effect = RuntimeError('boom')
+
+        body = _stream_body(self._post('Xếp lại lịch giúp tôi'))
+
+        self.assertIn('event: plan', body)
+        self.assertIn('event: error', body)
+        self.assertNotIn('event: saved', body)
+        self.assertFalse(
+            ChatMessage.objects.filter(
+                user=self.user, role=ChatMessage.Role.ASSISTANT
+            ).exists()
+        )
+
+    @mock.patch(f'{SERVICES}.AIServiceBridge._call_provider')
+    @mock.patch('apps.ai_assistant.views.build_plan')
+    def test_send_endpoint_returns_plan_and_message_id(self, build, call):
+        build.return_value = self._empty_plan()
+        call.return_value = ({'reply': 'Kế hoạch đây'}, 'model-x')
+
+        response = self._post('Lập kế hoạch ôn thi', route='chat_send')
+        data = response.json()
+
+        self.assertEqual(data['status'], 'success')
+        self.assertEqual(data['reply'], 'Kế hoạch đây')
+        self.assertEqual(data['plan']['total_blocks'], 0)
+        self.assertTrue(ChatMessage.objects.filter(pk=data['message_id']).exists())
