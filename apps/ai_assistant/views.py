@@ -17,6 +17,7 @@ from .forms import AIConfigurationForm
 from .history import history_block, recent_messages, record_message
 from .model_catalog import TIER_LABELS, classify_model_tier, detect_key_tier, sort_models
 from .models import AIConfiguration, AIInsight, ChatMessage
+from .plan import plan_prompt_block
 from .services import AIServiceBridge, habit_analysis
 from .tasks import generate_daily_summary, generate_deadline_insight
 
@@ -528,7 +529,7 @@ def _chat_preflight(request):
     return message[:2000], config, None
 
 
-def _chat_prompt(user, message):
+def _chat_prompt(user, message, plan=None):
     now = timezone.localtime()
     return (
         'Bạn là trợ lý học tập StudyFlow, trả lời ngắn gọn bằng tiếng Việt '
@@ -538,6 +539,7 @@ def _chat_prompt(user, message):
         'không được trả lời là không có.\n'
         + _chat_task_context(user, now)
         + '\n'
+        + plan_prompt_block(plan)
         + history_block(user)
         + f'\nCâu hỏi: {message}'
     )

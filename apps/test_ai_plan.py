@@ -3,7 +3,8 @@ from types import SimpleNamespace
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from django.test import SimpleTestCase
+from django.contrib.auth import get_user_model
+from django.test import SimpleTestCase, TestCase
 
 from apps.ai_assistant.intent import is_schedule_request
 from apps.ai_assistant.plan import (
@@ -12,6 +13,9 @@ from apps.ai_assistant.plan import (
     build_plan,
     plan_prompt_block,
 )
+from apps.ai_assistant.views import _chat_prompt
+
+User = get_user_model()
 
 
 class IntentTests(SimpleTestCase):
@@ -133,3 +137,45 @@ class PlanBuilderTests(SimpleTestCase):
         self.assertIn('Việc 2', block)
         self.assertIn('45 phút', block)
         self.assertIn('không được đổi', block)
+
+
+class PlanPromptTests(TestCase):
+    """Prompt chỉ đổi khi có kế hoạch; chat thường giữ nguyên như trước."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username='planner', email='planner@example.com', password='pass12345'
+        )
+
+    def _prompt(self, plan=None):
+        return _chat_prompt(
+            self.user, 'Lên kế hoạch học cho tuần này', plan=plan
+        )
+
+    def test_plan_block_added_before_question(self):
+        plan = {
+            'blocks': [
+                {
+                    'task_id': 1,
+                    'title': 'Học Giải tích',
+                    'day': 'T2 14/12',
+                    'start': '19:00',
+                    'end': '20:00',
+                    'minutes': 60,
+                }
+            ],
+            'report': [],
+        }
+        prompt = self._prompt(plan)
+
+        self.assertIn('Kế hoạch đề xuất do thuật toán StudyFlow tính', prompt)
+        self.assertIn('Học Giải tích', prompt)
+        self.assertIn('không được đổi', prompt)
+        self.assertLess(prompt.index('Kế hoạch đề xuất'), prompt.index('Câu hỏi:'))
+
+    def test_prompt_without_plan_is_unchanged(self):
+        prompt = self._prompt()
+
+        self.assertNotIn('Kế hoạch đề xuất', prompt)
+        self.assertIn('- (không có công việc đang mở)', prompt)
+        self.assertEqual(prompt, _chat_prompt(self.user, 'Lên kế hoạch học cho tuần này'))
