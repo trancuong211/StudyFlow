@@ -7,13 +7,17 @@ from celery import current_app
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.cache import cache
+from django.db import transaction
 from django.http import JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 from kombu.exceptions import OperationalError as BrokerConnectionError
 
 from apps.scheduler.engine.optimizer import ScheduleOptimizer
+from apps.scheduler.undo import UNDO_KEY, UNDO_TIMEOUT, save_snapshot
 
 from .forms import AIConfigurationForm
 from .history import history_block, recent_messages, record_message
@@ -169,24 +173,50 @@ def analysis_status(request):
 @require_POST
 def generate_insight(request):
     """Kích hoạt yêu cầu AI phân tích lại lịch và deadline ở chế độ nền."""
+    ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
     if not _has_ai_key(request.user):
+        if ajax:
+            return JsonResponse(
+                {
+                    'status': 'error',
+                    'message': 'Vui lòng nhập API key trong Cài đặt AI trước khi chạy phân tích.',
+                    'redirect': reverse('ai_assistant:settings'),
+                },
+                status=400,
+            )
         messages.warning(request, 'Vui lòng nhập API key trong Cài đặt AI trước khi chạy phân tích.')
         return redirect('ai_assistant:settings')
     ran_inline = False
     try:
         ran_inline = _run_inline_without_worker(generate_deadline_insight, request.user.pk)
         if ran_inline:
-            messages.success(request, 'Đã hoàn tất phân tích lịch và deadline.')
+            if not ajax:
+                messages.success(request, 'Đã hoàn tất phân tích lịch và deadline.')
         else:
             result = generate_deadline_insight.delay(request.user.pk, True)
             _mark_pending(request, AIInsight.InsightType.DEADLINE_RISK, result.id)
     except Exception:
         request.session.pop('ai_pending', None)
         logger.exception('Không thể hoàn tất hoặc xếp tác vụ phân tích AI cho user_id=%s', request.user.pk)
+        if ajax:
+            return JsonResponse(
+                {'status': 'error', 'message': 'Không thể hoàn tất phân tích AI. Vui lòng thử lại sau.'},
+                status=500,
+            )
         messages.error(request, 'Không thể hoàn tất phân tích AI. Vui lòng thử lại sau.')
     else:
-        if not ran_inline:
+        if not ran_inline and not ajax:
             messages.info(request, 'AI đang phân tích lịch và deadline. Trang sẽ tự cập nhật.')
+    if ajax:
+        if ran_inline:
+            return JsonResponse({
+                'status': 'done',
+                'message': 'Đã hoàn tất phân tích lịch và deadline.',
+            })
+        return JsonResponse({
+            'status': 'pending',
+            'message': 'AI đang phân tích lịch và deadline.',
+        })
     return redirect('ai_assistant:chat')
 
 @login_required
@@ -408,7 +438,6 @@ def chat_view(request):
             user=request.user, is_dismissed=False
         ).order_by('-created_at')[:5],
         'pending': bool(request.session.get('ai_pending')),
-        'auto_schedule': bool(config and config.auto_schedule),
     })
 
 
@@ -593,10 +622,55 @@ def chat_apply(request):
             },
             status=400,
         )
+    claimed = ChatMessage.objects.filter(
+        pk=message.pk,
+        user=request.user,
+        role=ChatMessage.Role.ASSISTANT,
+        apply_status=ChatMessage.ApplyStatus.PENDING,
+    ).update(apply_status=ChatMessage.ApplyStatus.APPLYING)
+    if not claimed:
+        message.refresh_from_db(fields=['metadata', 'apply_status'])
+        updated_plan = message.metadata.get('plan', {}) if isinstance(message.metadata, dict) else {}
+        return JsonResponse({
+            'status': 'already_applied',
+            'created': updated_plan.get('applied_created', 0),
+        })
+
+    snapshot_key = UNDO_KEY % request.user.pk
+    previous_snapshot = cache.get(snapshot_key)
     try:
-        optimizer = ScheduleOptimizer(request.user)
-        created = optimizer.run()
-    except Exception:
+        save_snapshot(request.user)
+        with transaction.atomic():
+            optimizer = ScheduleOptimizer(request.user)
+            created = optimizer.run(record_undo=False)
+            if not created:
+                raise RuntimeError('optimizer_created_no_blocks')
+
+            updated_plan = dict(plan)
+            updated_plan['applied'] = True
+            updated_plan['applied_created'] = len(created)
+            updated_plan['applied_at'] = timezone.now().isoformat()
+            updated_metadata = dict(metadata)
+            updated_metadata['plan'] = updated_plan
+            message.metadata = updated_metadata
+            message.apply_status = ChatMessage.ApplyStatus.APPLIED
+            message.save(update_fields=['metadata', 'apply_status'])
+    except Exception as exc:
+        if previous_snapshot is None:
+            cache.delete(snapshot_key)
+        else:
+            cache.set(snapshot_key, previous_snapshot, timeout=UNDO_TIMEOUT)
+        ChatMessage.objects.filter(pk=message.pk).update(
+            apply_status=ChatMessage.ApplyStatus.PENDING
+        )
+        if isinstance(exc, RuntimeError) and str(exc) == 'optimizer_created_no_blocks':
+            return JsonResponse(
+                {
+                    'status': 'error',
+                    'message': 'Không tạo được khung học nào. Lịch hiện tại đã được giữ nguyên.',
+                },
+                status=400,
+            )
         logger.exception(
             'Áp dụng kế hoạch chat thất bại cho user_id=%s', request.user.pk
         )
@@ -608,14 +682,6 @@ def chat_apply(request):
             status=500,
         )
 
-    updated_plan = dict(plan)
-    updated_plan['applied'] = True
-    updated_plan['applied_created'] = len(created)
-    updated_plan['applied_at'] = timezone.now().isoformat()
-    metadata = dict(metadata)
-    metadata['plan'] = updated_plan
-    message.metadata = metadata
-    message.save(update_fields=['metadata'])
     return JsonResponse({
         'status': 'success',
         'created': len(created),

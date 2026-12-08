@@ -383,7 +383,11 @@ def account_delete(request):
     return render(request, 'accounts/account_delete.html', {'form': form})
 
 
-LOGIN_SCOPES = ['openid', 'email', 'profile']
+LOGIN_SCOPES = [
+    'openid',
+    'https://www.googleapis.com/auth/userinfo.email',
+    'https://www.googleapis.com/auth/userinfo.profile',
+]
 
 
 def _google_login_config():
@@ -413,7 +417,11 @@ def google_login(request):
         return redirect('dashboard:index')
     config = _google_login_config()
     if config is None:
-        messages.error(request, 'Chưa cấu hình đăng nhập Google (GOOGLE_CLIENT_ID/SECRET).')
+        messages.error(
+            request,
+            'Đăng nhập Google chưa được cấu hình. Hãy đặt GOOGLE_LOGIN_CLIENT_ID và '
+            'GOOGLE_LOGIN_CLIENT_SECRET (hoặc GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET) trong .env.',
+        )
         return redirect('accounts:login')
     redirect_uri = request.build_absolute_uri(reverse('accounts:google_callback'))
     flow = Flow.from_client_config(config, scopes=LOGIN_SCOPES, redirect_uri=redirect_uri)
@@ -434,7 +442,7 @@ def google_callback(request):
         return redirect('accounts:login')
     config = _google_login_config()
     if config is None:
-        messages.error(request, 'Chưa cấu hình đăng nhập Google.')
+        messages.error(request, 'Đăng nhập Google chưa được cấu hình trong .env.')
         return redirect('accounts:login')
     redirect_uri = request.build_absolute_uri(reverse('accounts:google_callback'))
     try:
@@ -476,6 +484,6 @@ def google_callback(request):
         user.set_unusable_password()
         user.save()
         messages.info(request, 'Đã tạo tài khoản StudyFlow từ Google.')
-    login(request, user, backend='django.contrib.auth.backends.ModelBackend')
+    login(request, user)
     messages.success(request, 'Đăng nhập Google thành công.')
     return redirect('dashboard:index')

@@ -14,26 +14,26 @@ from apps.tasks.models import Task
 User = get_user_model()
 
 
-class AutoScheduleConfigTests(TestCase):
+class AIConfigurationFormTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(
             username='cfg', email='cfg@example.com', password='pass12345'
         )
 
-    def test_default_is_on(self):
+    def test_auto_schedule_toggle_is_removed(self):
         config = AIConfiguration.objects.create(user=self.user)
-        self.assertTrue(config.auto_schedule)
+        form = AIConfigurationForm(instance=config)
+        field_names = [field.name for field in AIConfiguration._meta.fields]
 
-    def test_form_saves_toggle(self):
-        config = AIConfiguration.objects.create(user=self.user)
-        form = AIConfigurationForm(
-            data={'provider': 'openai', 'model_name': '', 'base_url': '', 'is_active': 'on'},
-            instance=config,
-        )
-        self.assertTrue(form.is_valid(), form.errors)
-        form.save()
-        config.refresh_from_db()
-        self.assertFalse(config.auto_schedule)
+        self.assertNotIn('auto_schedule', field_names)
+        self.assertNotIn('auto_schedule', form.fields)
+
+    def test_settings_page_hides_auto_schedule_toggle(self):
+        self.client.force_login(self.user)
+
+        response = self.client.get(reverse('ai_assistant:settings'))
+
+        self.assertNotContains(response, 'Tự động sắp lịch')
 
 
 class AutoScheduleTaskTests(TestCase):
@@ -51,7 +51,7 @@ class AutoScheduleTaskTests(TestCase):
     @mock.patch('apps.scheduler.engine.optimizer.ScheduleOptimizer.run')
     def test_auto_schedule_runs_and_records_count(self, run):
         run.return_value = [mock.Mock(), mock.Mock()]
-        AIConfiguration.objects.create(user=self.user, auto_schedule=True)
+        AIConfiguration.objects.create(user=self.user)
         pk = generate_deadline_insight(self.user.pk, True)
         run.assert_called_once()
         insight = AIInsight.objects.get(pk=pk)
@@ -59,15 +59,9 @@ class AutoScheduleTaskTests(TestCase):
         self.assertIn('auto_scheduled_at', insight.details)
 
     @mock.patch('apps.scheduler.engine.optimizer.ScheduleOptimizer.run')
-    def test_auto_schedule_off(self, run):
-        AIConfiguration.objects.create(user=self.user, auto_schedule=False)
-        generate_deadline_insight(self.user.pk, True)
-        run.assert_not_called()
-
-    @mock.patch('apps.scheduler.engine.optimizer.ScheduleOptimizer.run')
     def test_cached_analysis_does_not_reschedule(self, run):
         run.return_value = []
-        AIConfiguration.objects.create(user=self.user, auto_schedule=True)
+        AIConfiguration.objects.create(user=self.user)
         generate_deadline_insight(self.user.pk, True)
         run.reset_mock()
         generate_deadline_insight(self.user.pk, False)
@@ -76,7 +70,7 @@ class AutoScheduleTaskTests(TestCase):
     @mock.patch('apps.scheduler.engine.optimizer.ScheduleOptimizer.run')
     def test_scheduler_error_does_not_break_analysis(self, run):
         run.side_effect = RuntimeError('boom')
-        AIConfiguration.objects.create(user=self.user, auto_schedule=True)
+        AIConfiguration.objects.create(user=self.user)
         pk = generate_deadline_insight(self.user.pk, True)
         self.assertTrue(AIInsight.objects.filter(pk=pk).exists())
 

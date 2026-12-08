@@ -49,6 +49,7 @@ def build_plan(user):
         'break_minutes': optimizer.break_minutes,
         'blocks': blocks,
         'total_blocks': len(ordered),
+        'remaining_blocks': max(0, len(ordered) - len(blocks)),
         'total_minutes': total_minutes,
         'report': [
             {

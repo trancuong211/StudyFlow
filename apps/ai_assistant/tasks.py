@@ -24,8 +24,7 @@ def generate_deadline_insight(user_id, force=False):
     if insight is None:
         return None
 
-    config = AIServiceBridge._get_user_config(user)
-    if force and config and config.auto_schedule:
+    if force:
         from apps.scheduler.engine.optimizer import ScheduleOptimizer
         try:
             created = ScheduleOptimizer(user).run()

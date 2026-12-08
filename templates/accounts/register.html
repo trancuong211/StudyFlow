@@ -56,8 +56,13 @@
                 {% endfor %}
 
                 <button type="submit" class="btn btn--primary">Đăng ký</button>
-                <a class="btn btn--secondary" href="{% url 'accounts:google_login' %}">Đăng ký bằng Google</a>
             </form>
+
+            <div class="auth-divider"><span>Hoặc tiếp tục với</span></div>
+            <a class="btn auth-google" href="{% url 'accounts:google_login' %}">
+                <span class="auth-google__icon" aria-hidden="true">G</span>
+                <span>Đăng ký bằng Google</span>
+            </a>
 
             <p class="auth-footer">
                 Đã có tài khoản? <a class="auth-link" href="{% url 'accounts:login' %}">Đăng nhập</a>

@@ -34,7 +34,7 @@ class AIConfigurationForm(forms.ModelForm):
 
     class Meta:
         model = AIConfiguration
-        fields = ('provider', 'model_name', 'base_url', 'is_active', 'auto_schedule')
+        fields = ('provider', 'model_name', 'base_url', 'is_active')
         widgets = {
             'provider': forms.Select(attrs={'class': INPUT_CLASS}),
             'model_name': forms.HiddenInput(),

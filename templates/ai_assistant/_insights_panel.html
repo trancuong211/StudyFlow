@@ -4,15 +4,9 @@
             <h2>Phân tích gần đây</h2>
             <p class="chat-rail__sub">Deadline, xung đột lịch và gợi ý ưu tiên.</p>
         </div>
-        <form method="post" action="{% url 'ai_assistant:generate_insight' %}">
-            {% csrf_token %}
-            <button type="submit" class="btn btn--primary btn--sm">Chạy phân tích mới</button>
-        </form>
     </div>
 
-    {% if auto_schedule %}
-    <p class="chat-rail__note">Tự động sắp lịch đang bật: chạy phân tích có thể xếp lại các khung tự động. Khung đã khóa được giữ nguyên.</p>
-    {% endif %}
+    <p class="chat-rail__note">Khi chạy phân tích mới, hệ thống sẽ tự xếp lại các khung học chưa khóa. Khung đã khóa được giữ nguyên.</p>
 
     <div class="chat-rail__list">
         {% for insight in insights %}
@@ -60,63 +54,4 @@
         {% endfor %}
     </div>
 
-    {% if pending %}
-    <div class="chat-rail__pending" id="ai-pending" role="status" aria-live="polite">
-        <p class="chat-rail__empty-title" id="ai-pending-title">AI đang phân tích…</p>
-        <p class="chat-rail__empty-text" id="ai-pending-message">Kết quả sẽ tự cập nhật khi hoàn tất.</p>
-    </div>
-    <script>
-    (function () {
-        var statusUrl = "{% url 'ai_assistant:analysis_status' %}";
-        var chatUrl = "{% url 'ai_assistant:chat' %}";
-        var tries = 0;
-        var pendingTitle = document.getElementById('ai-pending-title');
-        var pendingMessage = document.getElementById('ai-pending-message');
-        function showStatus(title, message) {
-            pendingTitle.textContent = title;
-            pendingMessage.textContent = message;
-        }
-        function reloadWhenIdle() {
-            // Không cắt ngang câu trả lời/thẻ kế hoạch đang stream.
-            if (window.studyflowChatBusy && window.studyflowChatBusy()) {
-                setTimeout(reloadWhenIdle, 2000);
-                return;
-            }
-            window.location = chatUrl;
-        }
-        function poll() {
-            fetch(statusUrl, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
-                .then(function (response) {
-                    if (!response.ok) {
-                        throw new Error('Không lấy được trạng thái phân tích.');
-                    }
-                    return response.json();
-                })
-                .then(function (data) {
-                    if (data.status === 'pending' && tries < 60) {
-                        tries += 1;
-                        setTimeout(poll, 2000);
-                    } else if (data.status === 'done' || data.status === 'idle') {
-                        reloadWhenIdle();
-                    } else if (data.status === 'failed') {
-                        showStatus('Phân tích AI không hoàn tất', 'Đã xảy ra lỗi khi xử lý. Vui lòng bấm “Chạy phân tích mới” để thử lại.');
-                    } else if (data.status === 'timeout' || tries >= 60) {
-                        showStatus('Phân tích AI đang bị chậm', 'Chưa nhận được kết quả. Bạn có thể bấm “Chạy phân tích mới” để thử lại.');
-                    } else {
-                        reloadWhenIdle();
-                    }
-                })
-                .catch(function () {
-                    if (tries < 60) {
-                        tries += 1;
-                        setTimeout(poll, 3000);
-                    } else {
-                        showStatus('Không thể kiểm tra kết quả', 'Kết nối kiểm tra trạng thái bị gián đoạn. Tải lại trang hoặc chạy phân tích mới.');
-                    }
-                });
-        }
-        setTimeout(poll, 1500);
-    })();
-    </script>
-    {% endif %}
 </aside>

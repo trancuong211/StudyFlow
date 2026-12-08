@@ -5,6 +5,7 @@ from unittest import mock
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
@@ -18,6 +19,7 @@ from apps.ai_assistant.plan import (
     plan_prompt_block,
 )
 from apps.ai_assistant.views import _chat_prompt
+from apps.scheduler.undo import UNDO_KEY
 
 User = get_user_model()
 
@@ -119,6 +121,7 @@ class PlanBuilderTests(SimpleTestCase):
         self.preview_only.return_value.run.assert_not_called()
         self.assertEqual(len(plan['blocks']), PLAN_UI_BLOCKS)
         self.assertEqual(plan['total_blocks'], PLAN_UI_BLOCKS + 3)
+        self.assertEqual(plan['remaining_blocks'], 3)
         self.assertEqual(plan['total_minutes'], (PLAN_UI_BLOCKS + 3) * 60)
         self.assertEqual(len(plan['report']), PLAN_REPORT_ITEMS)
         self.assertFalse(plan['applied'])
@@ -417,7 +420,7 @@ class ChatApplyTests(TestCase):
         self.assertEqual(plan['applied_created'], 2)
         self.assertIn('applied_at', plan)
         optimizer_cls.assert_called_once_with(self.user)
-        optimizer_cls.return_value.run.assert_called_once_with()
+        optimizer_cls.return_value.run.assert_called_once_with(record_undo=False)
 
     @mock.patch('apps.ai_assistant.views.ScheduleOptimizer')
     def test_second_apply_does_not_run_optimizer_again(self, optimizer_cls):
@@ -475,6 +478,50 @@ class ChatApplyTests(TestCase):
         self.assertEqual(response.status_code, 500)
         message.refresh_from_db()
         self.assertFalse(message.metadata['plan']['applied'])
+
+    @mock.patch('apps.ai_assistant.views.ScheduleOptimizer')
+    def test_parallel_apply_only_runs_optimizer_once(self, optimizer_cls):
+        message = self._message()
+        concurrent_response = {}
+
+        def concurrent_run(*, record_undo=True):
+            if optimizer_cls.return_value.run.call_count == 1:
+                concurrent_response['response'] = self._apply(message.pk)
+            return [object()]
+
+        optimizer_cls.return_value.run.side_effect = concurrent_run
+        optimizer_cls.return_value.report = []
+
+        response = self._apply(message.pk)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            concurrent_response['response'].json()['status'],
+            'already_applied',
+        )
+        self.assertEqual(optimizer_cls.return_value.run.call_count, 1)
+
+    @mock.patch('apps.ai_assistant.views.ScheduleOptimizer')
+    def test_zero_created_rolls_back_and_restores_undo_snapshot(self, optimizer_cls):
+        message = self._message()
+        snapshot_key = UNDO_KEY % self.user.pk
+        old_snapshot = [{'title': 'Lịch cũ'}]
+        cache.set(snapshot_key, old_snapshot, timeout=3600)
+
+        def run_without_creation(*, record_undo=True):
+            cache.set(snapshot_key, [], timeout=3600)
+            return []
+
+        optimizer_cls.return_value.run.side_effect = run_without_creation
+        optimizer_cls.return_value.report = []
+
+        response = self._apply(message.pk)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(cache.get(snapshot_key), old_snapshot)
+        message.refresh_from_db()
+        self.assertFalse(message.metadata['plan']['applied'])
+        optimizer_cls.return_value.run.assert_called_once_with(record_undo=False)
 
     def test_get_is_not_allowed(self):
         response = self.client.get(reverse('ai_assistant:chat_apply'))
@@ -548,6 +595,42 @@ class ChatPageMergeTests(TestCase):
         self.assertContains(response, 'Nguy cơ trễ hạn môn Giải tích')
         self.assertContains(response, 'Chạy phân tích mới')
         self.assertContains(response, reverse('ai_assistant:generate_insight'))
+        self.assertContains(response, 'css/ai_chat_layout.css')
+
+    def test_analysis_action_renders_in_chat_composer(self):
+        response = self._page()
+
+        self.assertContains(response, 'id="chat-analyze"')
+        self.assertContains(response, 'id="chat-analysis-status"')
+        self.assertContains(response, 'role="status" aria-live="polite"')
+        self.assertContains(response, 'Chạy phân tích mới')
+
+    @mock.patch('apps.ai_assistant.views.generate_deadline_insight.delay')
+    @mock.patch('apps.ai_assistant.views._run_inline_without_worker', return_value=True)
+    def test_ajax_analysis_returns_done_without_redirect(self, run_inline, enqueue):
+        response = self.client.post(
+            reverse('ai_assistant:generate_insight'),
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['status'], 'done')
+        run_inline.assert_called_once()
+        enqueue.assert_not_called()
+
+    @mock.patch('apps.ai_assistant.views.generate_deadline_insight.delay')
+    @mock.patch('apps.ai_assistant.views._run_inline_without_worker', return_value=False)
+    def test_ajax_analysis_enqueues_optimizer(self, run_inline, enqueue):
+        enqueue.return_value.id = 'analysis-task'
+
+        response = self.client.post(
+            reverse('ai_assistant:generate_insight'),
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['status'], 'pending')
+        enqueue.assert_called_once_with(self.user.pk, True)
 
     def test_saved_plan_renders_card_with_apply_button(self):
         message = self._save_plan(self._plan())

@@ -2,7 +2,7 @@
 
 Ứng dụng web lập kế hoạch học tập cá nhân xây dựng trên **Django 5.2**: quản lý môn học, kỳ thi/bảng điểm, công việc & deadline, lịch bận, tự động xếp khung giờ học, Pomodoro, tài liệu ôn tập, thông báo nhắc việc, đồng bộ Google Calendar và trợ lý AI.
 
-**Nguyên tắc cốt lõi:** Thuật toán `ScheduleOptimizer` trong `apps/scheduler/engine/optimizer.py` là nguồn sự thật duy nhất để phân bổ thời gian học. Trợ lý AI chỉ diễn giải số liệu đã tính sẵn, trò chuyện hỏi đáp và đề xuất chia nhỏ công việc — **AI không tự chọn khung giờ học**. Tùy chọn `auto_schedule` trong cấu hình AI chỉ kích hoạt chạy lại `ScheduleOptimizer` sau khi phân tích xong.
+**Nguyên tắc cốt lõi:** Thuật toán `ScheduleOptimizer` trong `apps/scheduler/engine/optimizer.py` là nguồn sự thật duy nhất để phân bổ thời gian học. Trợ lý AI chỉ diễn giải số liệu đã tính sẵn, trò chuyện hỏi đáp và đề xuất chia nhỏ công việc — **AI không tự chọn khung giờ học**. Khi user nhấn “Chạy phân tích mới”, hệ thống chạy lại `ScheduleOptimizer` sau khi phân tích xong.
 
 Tài liệu liên quan:
 - [DESIGN.md](DESIGN.md) — quy ước hệ thống thiết kế và giao diện.

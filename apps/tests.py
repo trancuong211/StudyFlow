@@ -72,6 +72,91 @@ class SmokePageTests(TestCase):
         self.assertNotIn('open', match.group(0))
 
 
+class AuthProviderUITests(TestCase):
+    @mock.patch(
+        'apps.accounts.views._google_login_config',
+        return_value={'web': {'client_id': 'client-id', 'client_secret': 'client-secret'}},
+    )
+    @mock.patch('apps.accounts.views.Flow.from_client_config')
+    @mock.patch('apps.accounts.views.requests.get')
+    def test_google_callback_session_survives_dashboard_redirect(
+        self, userinfo_request, flow_factory, config
+    ):
+        email = 'google-session@example.com'
+        user = User.objects.create_user(
+            username='google-session', email=email, password='pass12345'
+        )
+        flow = mock.Mock()
+        flow.credentials.token = 'access-token'
+        flow_factory.return_value = flow
+        userinfo_request.return_value.json.return_value = {
+            'email': email,
+            'email_verified': True,
+            'name': 'Google Session',
+        }
+
+        session = self.client.session
+        session['google_login_state'] = 'oauth-state'
+        session['google_login_verifier'] = 'verifier'
+        session.save()
+
+        response = self.client.get(
+            reverse('accounts:google_callback'),
+            {'state': 'oauth-state', 'code': 'oauth-code'},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, reverse('dashboard:index'))
+        self.assertEqual(
+            self.client.session['_auth_user_backend'],
+            'apps.accounts.backends.UsernameOrEmailBackend',
+        )
+        self.assertEqual(self.client.get(response.url).status_code, 200)
+        config.assert_called_once()
+
+    @mock.patch(
+        'apps.accounts.views._google_login_config',
+        return_value={'web': {'client_id': 'client-id', 'client_secret': 'client-secret'}},
+    )
+    @mock.patch('apps.accounts.views.Flow.from_client_config')
+    def test_google_login_uses_canonical_google_scopes(self, from_client_config, config):
+        flow = mock.Mock()
+        flow.authorization_url.return_value = ('https://accounts.google.com/auth', 'oauth-state')
+        flow.code_verifier = 'verifier'
+        from_client_config.return_value = flow
+
+        response = self.client.get(reverse('accounts:google_login'))
+
+        self.assertEqual(response.status_code, 302)
+        scopes = from_client_config.call_args.kwargs['scopes']
+        self.assertIn('https://www.googleapis.com/auth/userinfo.email', scopes)
+        self.assertIn('https://www.googleapis.com/auth/userinfo.profile', scopes)
+        config.assert_called_once()
+
+    @mock.patch('apps.accounts.views._google_login_config', return_value=None)
+    def test_google_login_without_credentials_explains_configuration(self, config):
+        response = self.client.get(reverse('accounts:google_login'), follow=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Đăng nhập Google chưa được cấu hình')
+        config.assert_called_once()
+
+    def test_login_google_action_is_separated_and_full_width(self):
+        response = self.client.get(reverse('accounts:login'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'class="auth-divider"')
+        self.assertContains(response, 'class="btn auth-google"')
+        self.assertContains(response, 'Đăng nhập bằng Google')
+
+    def test_register_google_action_is_separated_and_full_width(self):
+        response = self.client.get(reverse('accounts:register'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'class="auth-divider"')
+        self.assertContains(response, 'class="btn auth-google"')
+        self.assertContains(response, 'Đăng ký bằng Google')
+
+
 class TaskTests(TestCase):
     """Mục 7 & 9: completed_at theo form và trạng thái chuyển bằng POST."""
 

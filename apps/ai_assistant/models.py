@@ -98,10 +98,6 @@ class AIConfiguration(models.Model):
     api_key_encrypted = models.TextField('API key (đã mã hóa)', blank=True)
     key_hint = models.CharField('Gợi ý API key', max_length=16, blank=True)
     is_active = models.BooleanField('Đang sử dụng cấu hình này', default=True)
-    auto_schedule = models.BooleanField(
-        'Tự động sắp lịch sau khi phân tích', default=True,
-        help_text='Sau khi AI phân tích xong, tự động xếp lại các khung học chưa khóa.',
-    )
     KEY_TIER_CHOICES = [('free', 'Miễn phí'), ('paid', 'Trả phí'), ('unknown', 'Không rõ')]
     key_tier = models.CharField(
         'Gói API key', max_length=10, choices=KEY_TIER_CHOICES,
@@ -166,6 +162,11 @@ class ChatMessage(models.Model):
         USER = 'user', 'Người dùng'
         ASSISTANT = 'assistant', 'Trợ lý'
 
+    class ApplyStatus(models.TextChoices):
+        PENDING = 'pending', 'Chưa áp dụng'
+        APPLYING = 'applying', 'Đang áp dụng'
+        APPLIED = 'applied', 'Đã áp dụng'
+
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -175,6 +176,12 @@ class ChatMessage(models.Model):
     role = models.CharField('Vai trò', max_length=10, choices=Role.choices)
     content = models.TextField('Nội dung')
     metadata = models.JSONField('Dữ liệu kèm theo', default=dict, blank=True)
+    apply_status = models.CharField(
+        max_length=10,
+        choices=ApplyStatus.choices,
+        default=ApplyStatus.PENDING,
+        db_index=True,
+    )
     created_at = models.DateTimeField('Thời điểm', auto_now_add=True, db_index=True)
 
     class Meta:

@@ -90,11 +90,6 @@
                         {{ form.is_active }}
                         <span>{{ form.is_active.label }}</span>
                     </label>
-                    <label class="checkbox-field">
-                        {{ form.auto_schedule }}
-                        <span>{{ form.auto_schedule.label }}</span>
-                    </label>
-                    <p class="field__hint">{{ form.auto_schedule.help_text }}</p>
                     {% if config.has_api_key %}
                     <label class="checkbox-field checkbox-field--danger">
                         {{ form.remove_api_key }}
@@ -133,12 +128,6 @@
                         <dt class="status-row__label">Kích hoạt</dt>
                         <dd class="status-row__value{% if config.is_active %} status-row__value--success{% else %} status-row__value--muted{% endif %}">
                             {% if config.is_active %}Đang dùng{% else %}Tắt{% endif %}
-                        </dd>
-                    </div>
-                    <div class="status-row">
-                        <dt class="status-row__label">Tự động sắp lịch</dt>
-                        <dd class="status-row__value{% if config.auto_schedule %} status-row__value--success{% else %} status-row__value--muted{% endif %}">
-                            {% if config.auto_schedule %}Bật{% else %}Tắt{% endif %}
                         </dd>
                     </div>
                 </dl>

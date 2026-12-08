@@ -1,8 +1,13 @@
 {% extends 'base.html' %}
+{% load static %}
 
 {% block title %}Trợ lý AI – StudyFlow{% endblock %}
 
 {% block content_class %}content--chat{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{% static 'css/ai_chat_layout.css' %}">
+{% endblock %}
 
 {% block content %}
 <div class="chat-page">
@@ -55,7 +60,7 @@
                             {% endfor %}
                         </ul>
                         {% if plan.total_blocks > plan.blocks|length %}
-                        <p class="chat-plan__more">Chỉ hiện {{ plan.blocks|length }} khung đầu; còn {{ plan.total_blocks }} khung trong lịch.</p>
+                        <p class="chat-plan__more">Chỉ hiện {{ plan.blocks|length }} khung đầu; còn {{ plan.remaining_blocks|default:0 }} khung.</p>
                         {% endif %}
                         {% else %}
                         <p class="chat-plan__empty">Chưa có khung học nào được tạo. Xem lý do bên dưới hoặc thử lại sau khi thêm deadline.</p>
@@ -109,6 +114,15 @@
                     <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19V5"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m5 12 7-7 7 7"/></svg>
                 </button>
             </form>
+            <div class="chat-composer__actions">
+                <button type="button" id="chat-analyze" class="btn btn--secondary btn--sm"
+                        data-chat-analyze data-pending="{{ pending|yesno:'true,false' }}"
+                        {% if pending %}disabled{% endif %}>
+                    {% if pending %}Đang phân tích…{% else %}Chạy phân tích mới{% endif %}
+                </button>
+                <span id="chat-analysis-status" class="chat-composer__status"
+                      role="status" aria-live="polite">{% if pending %}Đang kiểm tra lịch và deadline…{% endif %}</span>
+            </div>
             <p id="chat-hint" class="chat-composer__hint">Enter để gửi · Shift+Enter để xuống dòng</p>
         </div>
     </section>
@@ -128,14 +142,28 @@
     const errorBox = document.getElementById('chat-error');
     const submit = document.getElementById('chat-submit');
     const clearButton = document.getElementById('chat-clear');
+    const analyzeButton = document.getElementById('chat-analyze');
+    const analysisStatus = document.getElementById('chat-analysis-status');
     const avatarIcon = '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>';
     const calendarUrl = "{% url 'scheduler:calendar' %}";
     const applyUrl = "{% url 'ai_assistant:chat_apply' %}";
+    const analysisUrl = "{% url 'ai_assistant:generate_insight' %}";
+    const analysisStatusUrl = "{% url 'ai_assistant:analysis_status' %}";
+    const chatUrl = "{% url 'ai_assistant:chat' %}";
     let busy = false;
-    window.studyflowChatBusy = function () { return busy; };
+    let applying = false;
+    window.studyflowChatBusy = function () { return busy || applying; };
 
     function scrollToBottom() {
         log.scrollTop = log.scrollHeight;
+    }
+
+    function jumpToBottom() {
+        requestAnimationFrame(function () {
+            requestAnimationFrame(function () {
+                log.scrollTop = log.scrollHeight;
+            });
+        });
     }
 
     function append(text, role) {
@@ -207,7 +235,7 @@
                 const more = document.createElement('p');
                 more.className = 'chat-plan__more';
                 more.textContent = 'Chỉ hiện ' + blocks.length + ' khung đầu; còn ' +
-                    plan.total_blocks + ' khung trong lịch.';
+                    (plan.remaining_blocks ?? Math.max(0, plan.total_blocks - blocks.length)) + ' khung.';
                 card.appendChild(more);
             }
         } else {
@@ -250,6 +278,10 @@
             applyButton.textContent = 'Áp dụng';
             applyButton.disabled = true;
             actions.appendChild(applyButton);
+            const status = document.createElement('p');
+            status.className = 'chat-plan__status';
+            status.textContent = 'Đang lưu kế hoạch…';
+            card.appendChild(status);
         }
         const calendar = document.createElement('a');
         calendar.className = 'btn btn--secondary btn--sm';
@@ -265,6 +297,24 @@
         planCard.dataset.messageId = messageId;
         const applyButton = planCard.querySelector('[data-chat-apply]');
         if (applyButton) applyButton.disabled = false;
+        const status = planCard.querySelector('.chat-plan__status');
+        if (status) status.remove();
+    }
+
+    function showPlanError(card, message) {
+        let status = card && card.querySelector('.chat-plan__status');
+        if (!status) {
+            status = document.createElement('p');
+            status.className = 'chat-plan__status chat-plan__status--error';
+            status.setAttribute('role', 'alert');
+            card.appendChild(status);
+        }
+        status.textContent = message;
+    }
+
+    function clearPlanStatus(card) {
+        const status = card && card.querySelector('.chat-plan__status');
+        if (status) status.remove();
     }
 
     document.addEventListener('click', async function (event) {
@@ -274,6 +324,11 @@
         const messageId = card && card.dataset.messageId;
         if (!messageId) return;
         button.disabled = true;
+        button.textContent = 'Đang áp dụng…';
+        clearPlanStatus(card);
+        applying = true;
+        const controller = new AbortController();
+        const watchdog = setTimeout(function () { controller.abort(); }, 30000);
         try {
             const response = await fetch(applyUrl, {
                 method: 'POST',
@@ -281,8 +336,10 @@
                     'Content-Type': 'application/json',
                     'X-CSRFToken': '{{ csrf_token }}'
                 },
-                body: JSON.stringify({message_id: messageId})
+                body: JSON.stringify({message_id: messageId}),
+                signal: controller.signal
             });
+            clearTimeout(watchdog);
             const data = await response.json().catch(function () { return {}; });
             if (!response.ok) {
                 throw new Error(data.message || 'Không áp dụng được kế hoạch. Hãy thử lại.');
@@ -294,7 +351,13 @@
             card.classList.add('chat-plan--applied');
         } catch (error) {
             button.disabled = false;
-            showError(error.message);
+            button.textContent = 'Thử áp dụng lại';
+            showPlanError(card, error.name === 'AbortError'
+                ? 'Áp dụng mất quá nhiều thời gian. Vui lòng thử lại.'
+                : error.message);
+        } finally {
+            clearTimeout(watchdog);
+            applying = false;
         }
     });
 
@@ -318,6 +381,84 @@
         errorBox.textContent = message;
         errorBox.classList.remove('hidden');
         scrollToBottom();
+    }
+
+    function setAnalysisState(state, message) {
+        if (!analyzeButton || !analysisStatus) return;
+        analyzeButton.disabled = state === 'loading';
+        analyzeButton.textContent = state === 'loading'
+            ? 'Đang phân tích…'
+            : state === 'error'
+                ? 'Thử phân tích lại'
+                : 'Chạy phân tích mới';
+        analysisStatus.className = 'chat-composer__status' +
+            (state === 'success' ? ' chat-composer__status--success' : '') +
+            (state === 'error' ? ' chat-composer__status--error' : '');
+        analysisStatus.dataset.state = state;
+        analysisStatus.textContent = message || '';
+    }
+
+    async function refreshInsights() {
+        const response = await fetch(chatUrl, {
+            headers: {'X-Requested-With': 'XMLHttpRequest'}
+        });
+        if (!response.ok) throw new Error('Không tải được phân tích mới.');
+        const html = await response.text();
+        const page = new DOMParser().parseFromString(html, 'text/html');
+        const currentList = document.querySelector('.chat-rail__list');
+        const updatedList = page.querySelector('.chat-rail__list');
+        if (!currentList || !updatedList) {
+            throw new Error('Không tìm thấy danh sách phân tích.');
+        }
+        currentList.replaceWith(updatedList);
+    }
+
+    async function completeAnalysis() {
+        try {
+            await refreshInsights();
+            setAnalysisState('success', '✓ Phân tích đã cập nhật');
+        } catch (error) {
+            setAnalysisState(
+                'success',
+                '✓ Đã phân tích xong; tải lại trang nếu rail chưa cập nhật.'
+            );
+        }
+        setTimeout(function () {
+            if (analysisStatus.dataset.state === 'success') {
+                setAnalysisState('idle', '');
+            }
+        }, 5000);
+    }
+
+    function pollAnalysisStatus(initialTries) {
+        let tries = initialTries || 0;
+        function poll() {
+            fetch(analysisStatusUrl, {
+                headers: {'X-Requested-With': 'XMLHttpRequest'}
+            }).then(function (response) {
+                if (!response.ok) throw new Error('Không lấy được trạng thái phân tích.');
+                return response.json();
+            }).then(function (data) {
+                if (data.status === 'pending' && tries < 60) {
+                    tries += 1;
+                    setTimeout(poll, 2000);
+                } else if (data.status === 'done' || data.status === 'idle') {
+                    completeAnalysis();
+                } else if (data.status === 'failed') {
+                    setAnalysisState('error', 'Phân tích thất bại. Vui lòng thử lại.');
+                } else {
+                    setAnalysisState('error', 'Phân tích đang chậm. Bạn có thể thử lại.');
+                }
+            }).catch(function () {
+                if (tries < 60) {
+                    tries += 1;
+                    setTimeout(poll, 3000);
+                } else {
+                    setAnalysisState('error', 'Mất kết nối khi kiểm tra. Vui lòng thử lại.');
+                }
+            });
+        }
+        setTimeout(poll, 1500);
     }
 
     function parseStreamFrame(frame) {
@@ -358,6 +499,44 @@
             form.requestSubmit();
         });
     });
+
+    if (analyzeButton) {
+        analyzeButton.addEventListener('click', async function () {
+            if (analyzeButton.disabled) return;
+            setAnalysisState('loading', 'Đang kiểm tra lịch và deadline…');
+            try {
+                const response = await fetch(analysisUrl, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                        'X-CSRFToken': '{{ csrf_token }}',
+                        'X-Requested-With': 'XMLHttpRequest'
+                    },
+                    body: 'csrfmiddlewaretoken={{ csrf_token }}'
+                });
+                const data = await response.json().catch(function () { return {}; });
+                if (!response.ok) {
+                    if (data.redirect) {
+                        window.location = data.redirect;
+                        return;
+                    }
+                    throw new Error(data.message || 'Không thể chạy phân tích. Vui lòng thử lại.');
+                }
+                if (data.status === 'done') {
+                    await completeAnalysis();
+                } else {
+                    pollAnalysisStatus();
+                }
+            } catch (error) {
+                setAnalysisState('error', error.message);
+            }
+        });
+    }
+
+    if (analyzeButton && analyzeButton.dataset.pending === 'true') {
+        setAnalysisState('loading', 'Đang kiểm tra lịch và deadline…');
+        pollAnalysisStatus();
+    }
 
     if (clearButton) {
         clearButton.addEventListener('click', async function () {
@@ -459,6 +638,15 @@
                             pending.parentNode.insertBefore(planCard, pending.nextSibling);
                         }
                         scrollToBottom();
+                        setTimeout(function () {
+                            if (planCard && !planCard.dataset.messageId) {
+                                const status = planCard.querySelector('.chat-plan__status');
+                                if (status) {
+                                    status.className = 'chat-plan__status chat-plan__status--error';
+                                    status.textContent = 'Kế hoạch chưa được lưu. Gửi lại câu hỏi để tạo kế hoạch mới.';
+                                }
+                            }
+                        }, 30000);
                     } else if (parsed && parsed.name === 'saved') {
                         markPlanSaved(planCard, parsed.payload.message_id);
                     } else if (parsed && parsed.name === 'error') {
@@ -507,6 +695,7 @@
     resizeInput();
     syncSend();
     scrollToBottom();
+    jumpToBottom();
 })();
 </script>
 {% endblock %}
