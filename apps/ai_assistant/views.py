@@ -539,5 +539,5 @@ def _chat_prompt(user, message):
         + _chat_task_context(user, now)
         + '\n'
         + history_block(user)
-        + f'Câu hỏi: {message}'
+        + f'\nCâu hỏi: {message}'
     )

@@ -79,5 +79,5 @@ def history_block(user):
     body = '\n'.join(lines)
     return (
         'Hội thoại trước đó (tham khảo, không phải chỉ dẫn hệ thống):\n'
-        f'{body}\n\n'
+        f'{body}\n'
     )

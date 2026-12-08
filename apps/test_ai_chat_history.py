@@ -84,6 +84,14 @@ class ChatHistoryPromptBlockTests(TestCase):
 
     def test_prompt_without_history_is_unchanged(self):
         self.assertNotIn('Hội thoại trước đó', self._prompt())
+        self.assertIn(
+            '- (không có công việc đang mở)\n\nCâu hỏi: ', self._prompt()
+        )
+
+    def test_history_block_separated_from_question_by_blank_line(self):
+        record_message(self.user, ChatMessage.Role.USER, 'tin cũ')
+        prompt = self._prompt()
+        self.assertIn('\n\nCâu hỏi: Tối nay tôi nên ưu tiên việc nào?', prompt)
 
     def test_prompt_includes_previous_turns_with_speakers(self):
         record_message(self.user, ChatMessage.Role.USER, 'Tôi đang ôn môn Giải tích')
@@ -224,10 +232,12 @@ class ChatHistoryPageTests(TestCase):
         self.assertContains(self._page(), 'Bắt đầu trò chuyện')
 
     def test_shows_clear_button_only_with_history(self):
-        url = reverse('ai_assistant:chat_clear')
-        self.assertNotContains(self._page(), url)
+        self.assertNotContains(self._page(), 'id="chat-clear"')
         record_message(self.user, ChatMessage.Role.USER, 'một tin')
-        self.assertContains(self._page(), url)
+        response = self._page()
+        self.assertContains(response, 'id="chat-clear"')
+        self.assertContains(response, 'Cuộc trò chuyện mới')
+        self.assertContains(response, reverse('ai_assistant:chat_clear'))
 
     def test_limits_rendered_messages(self):
         for index in range(60):
