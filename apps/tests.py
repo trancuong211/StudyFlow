@@ -42,7 +42,7 @@ class SmokePageTests(TestCase):
             '/tasks/',
             '/scheduler/',
             '/pomodoro/',
-            '/ai/',
+            '/ai/chat/',
         ]
         for path in paths:
             with self.subTest(path=path):
@@ -395,7 +395,7 @@ class AIAssistantTests(TestCase):
 
         response = self.client.post(reverse('ai_assistant:delete', args=[insight.pk]))
 
-        self.assertRedirects(response, reverse('ai_assistant:insights'))
+        self.assertRedirects(response, reverse('ai_assistant:chat'))
         self.assertFalse(AIInsight.objects.filter(pk=insight.pk).exists())
 
     def test_delete_insight_cannot_delete_another_users_insight(self):
@@ -431,7 +431,7 @@ class AIAssistantTests(TestCase):
                 mock.patch('openai.OpenAI', return_value=fake_client):
             response = self.client.post(reverse('ai_assistant:generate_insight'))
 
-        self.assertRedirects(response, reverse('ai_assistant:insights'))
+        self.assertRedirects(response, reverse('ai_assistant:chat'))
         insight = AIInsight.objects.get(user=self.user)
         self.assertEqual(insight.content, 'Đã phân tích')
         self.assertNotIn('ai_pending', self.client.session)
@@ -455,7 +455,7 @@ class AIAssistantTests(TestCase):
                 self.assertLogs('apps.ai_assistant.views', level='WARNING') as logs:
             response = self.client.post(reverse('ai_assistant:generate_insight'))
 
-        self.assertRedirects(response, reverse('ai_assistant:insights'))
+        self.assertRedirects(response, reverse('ai_assistant:chat'))
         self.assertTrue(AIInsight.objects.filter(user=self.user).exists())
         broker_logs = [r for r in logs.records if 'broker Celery' in r.getMessage()]
         self.assertTrue(broker_logs)
@@ -479,7 +479,7 @@ class AIAssistantTests(TestCase):
                 ) as delay:
             response = self.client.post(reverse('ai_assistant:generate_insight'))
 
-        self.assertRedirects(response, reverse('ai_assistant:insights'))
+        self.assertRedirects(response, reverse('ai_assistant:chat'))
         delay.assert_called_once_with(self.user.pk, True)
         self.assertEqual(self.client.session['ai_pending']['task_id'], 'task-123')
 
@@ -571,7 +571,7 @@ class AIAssistantTests(TestCase):
         self.assertEqual(insight.source, 'openai')
 
     def test_insights_page_returns_200(self):
-        response = self.client.get(reverse('ai_assistant:insights'))
+        response = self.client.get(reverse('ai_assistant:chat'))
         self.assertEqual(response.status_code, 200)
 
     def test_ai_settings_page_returns_200(self):

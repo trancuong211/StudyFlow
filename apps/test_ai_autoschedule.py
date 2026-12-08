@@ -94,5 +94,5 @@ class InsightAutoScheduleBadgeTests(TestCase):
             details={'auto_scheduled_blocks': 3},
         )
         self.client.force_login(user)
-        response = self.client.get(reverse('ai_assistant:insights'))
+        response = self.client.get(reverse('ai_assistant:chat'))
         self.assertContains(response, '3 khung học')

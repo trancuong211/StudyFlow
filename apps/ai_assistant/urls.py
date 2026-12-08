@@ -15,6 +15,7 @@ urlpatterns = [
     path('chat/send/', views.chat_message, name='chat_send'),
     path('chat/stream/', views.chat_stream, name='chat_stream'),
     path('chat/clear/', views.chat_clear, name='chat_clear'),
+    path('chat/apply/', views.chat_apply, name='chat_apply'),
     path('settings/', views.ai_settings, name='settings'),
     path('models/', views.ai_models, name='models'),
 ]

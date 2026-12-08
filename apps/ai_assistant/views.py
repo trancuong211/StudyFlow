@@ -13,13 +13,15 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 from kombu.exceptions import OperationalError as BrokerConnectionError
 
+from apps.scheduler.engine.optimizer import ScheduleOptimizer
+
 from .forms import AIConfigurationForm
 from .history import history_block, recent_messages, record_message
 from .intent import is_schedule_request
 from .model_catalog import TIER_LABELS, classify_model_tier, detect_key_tier, sort_models
 from .models import AIConfiguration, AIInsight, ChatMessage
 from .plan import build_plan, plan_prompt_block
-from .services import AIServiceBridge, habit_analysis
+from .services import AIServiceBridge
 from .tasks import generate_daily_summary, generate_deadline_insight
 
 logger = logging.getLogger(__name__)
@@ -119,14 +121,8 @@ def _run_inline_without_worker(task, user_id):
 
 @login_required
 def insights_view(request):
-    """Trang xem danh sách các thông báo phân tích và cảnh báo của AI."""
-    insights = AIInsight.objects.filter(user=request.user, is_dismissed=False)[:50]
-    return render(request, 'ai_assistant/insights.html', {
-        'insights': insights,
-        'habits': habit_analysis(request.user),
-        'has_ai_key': _has_ai_key(request.user),
-        'pending': bool(request.session.get('ai_pending')),
-    })
+    """Trang phân tích cũ đã gộp vào trợ lý AI."""
+    return redirect('ai_assistant:chat')
 
 
 @login_required
@@ -191,7 +187,7 @@ def generate_insight(request):
     else:
         if not ran_inline:
             messages.info(request, 'AI đang phân tích lịch và deadline. Trang sẽ tự cập nhật.')
-    return redirect('ai_assistant:insights')
+    return redirect('ai_assistant:chat')
 
 @login_required
 def ai_settings(request):
@@ -329,7 +325,7 @@ def generate_summary(request):
         messages.error(request, 'Không thể bắt đầu tạo tóm tắt. Vui lòng thử lại sau.')
     else:
         messages.info(request, 'AI đang tạo tóm tắt hôm nay. Trang sẽ tự cập nhật.')
-    return redirect('ai_assistant:insights')
+    return redirect('ai_assistant:chat')
 
 
 @login_required
@@ -338,7 +334,7 @@ def dismiss(request, pk):
     insight = get_object_or_404(AIInsight, pk=pk, user=request.user)
     insight.is_dismissed = True
     insight.save(update_fields=['is_dismissed'])
-    return redirect('ai_assistant:insights')
+    return redirect('ai_assistant:chat')
 
 
 @login_required
@@ -348,10 +344,10 @@ def delete_insight(request, pk):
         title = insight.title
         insight.delete()
         messages.success(request, f'Đã xóa bản phân tích "{title}".')
-        return redirect('ai_assistant:insights')
+        return redirect('ai_assistant:chat')
     return render(request, 'shared/delete.html', {
         'item': f'bản phân tích "{insight.title}"',
-        'back_url': 'ai_assistant:insights',
+        'back_url': 'ai_assistant:chat',
     })
 
 
@@ -408,6 +404,11 @@ def chat_view(request):
     return render(request, 'ai_assistant/chat.html', {
         'ai_ready': bool(config and config.has_api_key),
         'chat_messages': recent_messages(request.user),
+        'insights': AIInsight.objects.filter(
+            user=request.user, is_dismissed=False
+        ).order_by('-created_at')[:5],
+        'pending': bool(request.session.get('ai_pending')),
+        'auto_schedule': bool(config and config.auto_schedule),
     })
 
 
@@ -547,6 +548,79 @@ def _schedule_plan(user, message):
             'Không dựng được kế hoạch đề xuất cho user_id=%s', user.pk
         )
         return None
+
+
+@login_required
+@require_POST
+def chat_apply(request):
+    """Áp dụng kế hoạch lưu trên một tin assistant; mỗi kế hoạch chỉ chạy một lần."""
+    try:
+        payload = json.loads(request.body or b'{}')
+        message_id = int(payload.get('message_id'))
+    except (ValueError, TypeError, AttributeError):
+        return JsonResponse(
+            {'status': 'error', 'message': 'Yêu cầu không hợp lệ.'}, status=400
+        )
+    message = ChatMessage.objects.filter(
+        pk=message_id,
+        user=request.user,
+        role=ChatMessage.Role.ASSISTANT,
+    ).first()
+    if message is None:
+        return JsonResponse(
+            {'status': 'error', 'message': 'Không tìm thấy kế hoạch.'}, status=404
+        )
+    metadata = message.metadata or {}
+    plan = metadata.get('plan')
+    if not isinstance(plan, dict):
+        return JsonResponse(
+            {
+                'status': 'error',
+                'message': 'Tin nhắn này không có kế hoạch để áp dụng.',
+            },
+            status=400,
+        )
+    if plan.get('applied'):
+        return JsonResponse({
+            'status': 'already_applied',
+            'created': plan.get('applied_created', 0),
+        })
+    if int(plan.get('total_blocks') or 0) <= 0:
+        return JsonResponse(
+            {
+                'status': 'error',
+                'message': 'Kế hoạch không có khung nào để áp dụng.',
+            },
+            status=400,
+        )
+    try:
+        optimizer = ScheduleOptimizer(request.user)
+        created = optimizer.run()
+    except Exception:
+        logger.exception(
+            'Áp dụng kế hoạch chat thất bại cho user_id=%s', request.user.pk
+        )
+        return JsonResponse(
+            {
+                'status': 'error',
+                'message': 'Không áp dụng được kế hoạch. Hãy thử lại.',
+            },
+            status=500,
+        )
+
+    updated_plan = dict(plan)
+    updated_plan['applied'] = True
+    updated_plan['applied_created'] = len(created)
+    updated_plan['applied_at'] = timezone.now().isoformat()
+    metadata = dict(metadata)
+    metadata['plan'] = updated_plan
+    message.metadata = metadata
+    message.save(update_fields=['metadata'])
+    return JsonResponse({
+        'status': 'success',
+        'created': len(created),
+        'missing': len(optimizer.report),
+    })
 
 
 def _chat_preflight(request):

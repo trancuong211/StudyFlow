@@ -397,5 +397,5 @@ class FallbackTemplateTests(TestCase):
                 'fallback_message': 'Không có model miễn phí nào khác.',
             },
         )
-        response = self.client.get(reverse('ai_assistant:insights'))
+        response = self.client.get(reverse('ai_assistant:chat'))
         self.assertContains(response, 'Không có model miễn phí nào khác.')

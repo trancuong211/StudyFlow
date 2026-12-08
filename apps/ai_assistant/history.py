@@ -24,13 +24,16 @@ SPEAKERS = {
 }
 
 
-def record_message(user, role, content):
+def record_message(user, role, content, metadata=None):
     """Ghi một lượt chat; trả None nếu nội dung rỗng."""
     text = (content or '').strip()
     if not text:
         return None
     message = ChatMessage.objects.create(
-        user=user, role=role, content=text[:MAX_MESSAGE_CHARS]
+        user=user,
+        role=role,
+        content=text[:MAX_MESSAGE_CHARS],
+        metadata=metadata or {},
     )
     _prune(user)
     return message

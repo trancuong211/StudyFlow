@@ -10,7 +10,7 @@ from django.urls import reverse
 
 from apps.ai_assistant.history import record_message
 from apps.ai_assistant.intent import is_schedule_request
-from apps.ai_assistant.models import AIConfiguration, ChatMessage
+from apps.ai_assistant.models import AIConfiguration, AIInsight, ChatMessage
 from apps.ai_assistant.plan import (
     PLAN_REPORT_ITEMS,
     PLAN_UI_BLOCKS,
@@ -351,3 +351,235 @@ class ChatPlanStreamTests(TestCase):
         self.assertEqual(data['reply'], 'Kế hoạch đây')
         self.assertEqual(data['plan']['total_blocks'], 0)
         self.assertTrue(ChatMessage.objects.filter(pk=data['message_id']).exists())
+
+
+class ChatApplyTests(TestCase):
+    """Áp dụng kế hoạch: đúng người, đúng một lần, không xoá lịch khi rỗng."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username='apply', email='apply@example.com', password='pass12345'
+        )
+        self.other = User.objects.create_user(
+            username='other', email='other@example.com', password='pass12345'
+        )
+        self.client.force_login(self.user)
+
+    def _plan(self, total_blocks=2):
+        return {
+            'blocks': [
+                {
+                    'task_id': 1,
+                    'title': 'Học Giải tích',
+                    'day': 'T2 14/12',
+                    'start': '19:00',
+                    'end': '20:00',
+                    'minutes': 60,
+                }
+            ],
+            'total_blocks': total_blocks,
+            'total_minutes': 60 * total_blocks,
+            'report': [],
+            'applied': False,
+        }
+
+    def _message(self, plan=None, user=None):
+        return record_message(
+            user or self.user,
+            ChatMessage.Role.ASSISTANT,
+            'Kế hoạch của bạn',
+            metadata={'plan': plan if plan is not None else self._plan()},
+        )
+
+    def _apply(self, message_id):
+        return self.client.post(
+            reverse('ai_assistant:chat_apply'),
+            data=json.dumps({'message_id': message_id}),
+            content_type='application/json',
+        )
+
+    @mock.patch('apps.ai_assistant.views.ScheduleOptimizer')
+    def test_apply_runs_optimizer_and_marks_message(self, optimizer_cls):
+        optimizer_cls.return_value.run.return_value = [object(), object()]
+        optimizer_cls.return_value.report = [{'title': 'Thiếu giờ'}]
+        message = self._message()
+
+        response = self._apply(message.pk)
+        data = response.json()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data['status'], 'success')
+        self.assertEqual(data['created'], 2)
+        self.assertEqual(data['missing'], 1)
+        message.refresh_from_db()
+        plan = message.metadata['plan']
+        self.assertTrue(plan['applied'])
+        self.assertEqual(plan['applied_created'], 2)
+        self.assertIn('applied_at', plan)
+        optimizer_cls.assert_called_once_with(self.user)
+        optimizer_cls.return_value.run.assert_called_once_with()
+
+    @mock.patch('apps.ai_assistant.views.ScheduleOptimizer')
+    def test_second_apply_does_not_run_optimizer_again(self, optimizer_cls):
+        plan = self._plan()
+        plan['applied'] = True
+        plan['applied_created'] = 3
+        message = self._message(plan)
+
+        response = self._apply(message.pk)
+        data = response.json()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data['status'], 'already_applied')
+        self.assertEqual(data['created'], 3)
+        optimizer_cls.return_value.run.assert_not_called()
+
+    @mock.patch('apps.ai_assistant.views.ScheduleOptimizer')
+    def test_other_users_message_is_not_found(self, optimizer_cls):
+        message = self._message(user=self.other)
+
+        response = self._apply(message.pk)
+
+        self.assertEqual(response.status_code, 404)
+        optimizer_cls.return_value.run.assert_not_called()
+
+    @mock.patch('apps.ai_assistant.views.ScheduleOptimizer')
+    def test_message_without_plan_is_rejected(self, optimizer_cls):
+        message = record_message(
+            self.user, ChatMessage.Role.ASSISTANT, 'Không có kế hoạch'
+        )
+
+        response = self._apply(message.pk)
+
+        self.assertEqual(response.status_code, 400)
+        optimizer_cls.return_value.run.assert_not_called()
+
+    @mock.patch('apps.ai_assistant.views.ScheduleOptimizer')
+    def test_empty_plan_does_not_delete_schedule(self, optimizer_cls):
+        message = self._message(self._plan(total_blocks=0))
+
+        response = self._apply(message.pk)
+
+        self.assertEqual(response.status_code, 400)
+        optimizer_cls.return_value.run.assert_not_called()
+        message.refresh_from_db()
+        self.assertFalse(message.metadata['plan']['applied'])
+
+    @mock.patch('apps.ai_assistant.views.ScheduleOptimizer')
+    def test_optimizer_failure_keeps_message_unapplied(self, optimizer_cls):
+        optimizer_cls.return_value.run.side_effect = RuntimeError('boom')
+        message = self._message()
+
+        response = self._apply(message.pk)
+
+        self.assertEqual(response.status_code, 500)
+        message.refresh_from_db()
+        self.assertFalse(message.metadata['plan']['applied'])
+
+    def test_get_is_not_allowed(self):
+        response = self.client.get(reverse('ai_assistant:chat_apply'))
+        self.assertEqual(response.status_code, 405)
+
+    def test_invalid_payload_is_rejected(self):
+        response = self.client.post(
+            reverse('ai_assistant:chat_apply'),
+            data=json.dumps({'message_id': 'abc'}),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 400)
+
+
+class ChatPageMergeTests(TestCase):
+    """Một trang duy nhất: chat + rail phân tích + thẻ kế hoạch lưu được."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username='merged', email='merged@example.com', password='pass12345'
+        )
+        self.client.force_login(self.user)
+        _make_config(self.user)
+
+    def _page(self):
+        return self.client.get(reverse('ai_assistant:chat'))
+
+    def _plan(self, applied=False, total_blocks=2):
+        plan = {
+            'blocks': [
+                {
+                    'task_id': 1,
+                    'title': 'Học Giải tích',
+                    'day': 'T2 14/12',
+                    'start': '19:00',
+                    'end': '20:00',
+                    'minutes': 60,
+                }
+            ],
+            'total_blocks': total_blocks,
+            'total_minutes': 60 * total_blocks,
+            'report': [],
+            'applied': applied,
+        }
+        if applied:
+            plan['applied_created'] = 2
+        return plan
+
+    def _save_plan(self, plan):
+        return record_message(
+            self.user,
+            ChatMessage.Role.ASSISTANT,
+            'Kế hoạch của bạn',
+            metadata={'plan': plan},
+        )
+
+    def test_old_insights_url_redirects_to_chat(self):
+        response = self.client.get(reverse('ai_assistant:insights'))
+        self.assertRedirects(response, reverse('ai_assistant:chat'))
+
+    def test_page_shows_recent_insights_and_actions(self):
+        AIInsight.objects.create(
+            user=self.user,
+            insight_type=AIInsight.InsightType.DEADLINE_RISK,
+            title='Nguy cơ trễ hạn môn Giải tích',
+            content='Bạn còn 2 việc sát hạn.',
+        )
+
+        response = self._page()
+
+        self.assertContains(response, 'Nguy cơ trễ hạn môn Giải tích')
+        self.assertContains(response, 'Chạy phân tích mới')
+        self.assertContains(response, reverse('ai_assistant:generate_insight'))
+
+    def test_saved_plan_renders_card_with_apply_button(self):
+        message = self._save_plan(self._plan())
+
+        response = self._page()
+
+        self.assertContains(response, 'chat-plan')
+        self.assertContains(response, f'data-message-id="{message.pk}"')
+        self.assertContains(response, 'Học Giải tích')
+        self.assertContains(response, '19:00–20:00')
+        self.assertContains(response, 'data-chat-apply')
+        self.assertContains(response, reverse('scheduler:calendar'))
+
+    def test_applied_plan_shows_status_without_apply_button(self):
+        self._save_plan(self._plan(applied=True))
+
+        response = self._page()
+
+        self.assertContains(response, 'Đã áp dụng 2 khung')
+        self.assertNotContains(response, 'data-chat-apply>')
+
+    def test_empty_plan_hides_apply_button(self):
+        self._save_plan(self._plan(total_blocks=0))
+
+        response = self._page()
+
+        self.assertContains(response, 'Chưa có khung')
+        self.assertNotContains(response, 'data-chat-apply>')
+
+    def test_plain_message_has_no_plan_card(self):
+        record_message(self.user, ChatMessage.Role.ASSISTANT, 'Chào bạn')
+
+        response = self._page()
+
+        self.assertNotContains(response, 'class="chat-plan')

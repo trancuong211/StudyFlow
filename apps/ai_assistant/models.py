@@ -174,6 +174,7 @@ class ChatMessage(models.Model):
     )
     role = models.CharField('Vai trò', max_length=10, choices=Role.choices)
     content = models.TextField('Nội dung')
+    metadata = models.JSONField('Dữ liệu kèm theo', default=dict, blank=True)
     created_at = models.DateTimeField('Thời điểm', auto_now_add=True, db_index=True)
 
     class Meta:

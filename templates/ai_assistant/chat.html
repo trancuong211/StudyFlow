@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 
-{% block title %}Chat với AI – StudyFlow{% endblock %}
+{% block title %}Trợ lý AI – StudyFlow{% endblock %}
 
 {% block content_class %}content--chat{% endblock %}
 
@@ -8,8 +8,8 @@
 <div class="chat-page">
     <div class="chat-page__head">
         <div>
-            <h1>Chat với AI</h1>
-            <p class="page-head__sub">Hỏi về kế hoạch học, cách chia nhỏ công việc hoặc gợi ý ưu tiên.</p>
+            <h1>Trợ lý AI</h1>
+            <p class="page-head__sub">Hỏi về việc học, nhờ xếp lại lịch, hoặc xem phân tích deadline — tất cả ở một chỗ.</p>
         </div>
         <div class="page-head__actions">
             {% if chat_messages %}
@@ -19,6 +19,7 @@
         </div>
     </div>
 
+    <div class="chat-page__body">
     <section class="chat-shell" aria-label="Cuộc trò chuyện với AI">
         {% if not ai_ready %}
         <div class="alert alert--warning chat-notice" role="alert">
@@ -33,7 +34,52 @@
                 {% if message.role == 'assistant' %}
                 <div class="chat-avatar" aria-hidden="true">{% include 'ai_assistant/_chat_avatar.html' %}</div>
                 {% endif %}
-                <div class="chat-bubble">{{ message.content }}</div>
+                <div class="chat-msg__body">
+                    <div class="chat-bubble">{{ message.content }}</div>
+                    {% if message.role == 'assistant' and message.metadata.plan %}
+                    {% with plan=message.metadata.plan %}
+                    <div class="chat-plan{% if plan.applied %} chat-plan--applied{% endif %}"
+                         data-message-id="{{ message.pk }}"
+                         data-total-blocks="{{ plan.total_blocks }}">
+                        <div class="chat-plan__head">
+                            <strong>Kế hoạch đề xuất</strong>
+                            <span>{{ plan.total_blocks }} khung · {{ plan.total_minutes }} phút</span>
+                        </div>
+                        {% if plan.blocks %}
+                        <ul class="chat-plan__blocks">
+                            {% for block in plan.blocks %}
+                            <li>
+                                <span class="chat-plan__when">{{ block.day }} · {{ block.start }}–{{ block.end }}</span>
+                                <span class="chat-plan__what">{{ block.title }}</span>
+                            </li>
+                            {% endfor %}
+                        </ul>
+                        {% if plan.total_blocks > plan.blocks|length %}
+                        <p class="chat-plan__more">Chỉ hiện {{ plan.blocks|length }} khung đầu; còn {{ plan.total_blocks }} khung trong lịch.</p>
+                        {% endif %}
+                        {% else %}
+                        <p class="chat-plan__empty">Chưa có khung học nào được tạo. Xem lý do bên dưới hoặc thử lại sau khi thêm deadline.</p>
+                        {% endif %}
+                        {% if plan.report %}
+                        <ul class="chat-plan__report">
+                            {% for item in plan.report %}
+                            <li>{{ item.title }}: thiếu {{ item.missing_minutes }} phút — {{ item.reason }}</li>
+                            {% endfor %}
+                        </ul>
+                        {% endif %}
+                        <p class="chat-plan__note">Áp dụng sẽ thay các khung tự động hiện có; khung đã khóa được giữ nguyên. Có thể hoàn tác ở trang Lịch.</p>
+                        <div class="chat-plan__actions">
+                            {% if plan.applied %}
+                            <span class="chat-plan__applied">Đã áp dụng {{ plan.applied_created }} khung</span>
+                            {% elif plan.total_blocks %}
+                            <button type="button" class="btn btn--primary btn--sm" data-chat-apply>Áp dụng</button>
+                            {% endif %}
+                            <a class="btn btn--secondary btn--sm" href="{% url 'scheduler:calendar' %}">Xem trên lịch</a>
+                        </div>
+                    </div>
+                    {% endwith %}
+                    {% endif %}
+                </div>
             </div>
             {% endfor %}
             {% else %}
@@ -42,11 +88,11 @@
                     {% include 'ai_assistant/_chat_avatar.html' %}
                 </div>
                 <h2>Bắt đầu trò chuyện</h2>
-                <p>AI chỉ tư vấn; lịch học vẫn do thuật toán của StudyFlow quyết định.</p>
+                <p>AI giải thích và đề xuất; khung giờ do thuật toán StudyFlow tính. Bạn xem trước rồi bấm Áp dụng.</p>
                 <div class="chat-suggestions">
+                    <button type="button" class="chat-suggestion" data-prompt="Lên kế hoạch học cho tuần này">Lên kế hoạch học cho tuần này</button>
                     <button type="button" class="chat-suggestion" data-prompt="Tối nay tôi nên ưu tiên việc nào?">Tối nay tôi nên ưu tiên việc nào?</button>
                     <button type="button" class="chat-suggestion" data-prompt="Có task nào quá hạn không?">Có task nào quá hạn không?</button>
-                    <button type="button" class="chat-suggestion" data-prompt="Chia nhỏ việc ôn thi giúp tôi">Chia nhỏ việc ôn thi giúp tôi</button>
                 </div>
             </div>
             {% endif %}
@@ -66,6 +112,9 @@
             <p id="chat-hint" class="chat-composer__hint">Enter để gửi · Shift+Enter để xuống dòng</p>
         </div>
     </section>
+
+    {% include 'ai_assistant/_insights_panel.html' %}
+    </div>
 </div>
 {% endblock %}
 
@@ -80,7 +129,10 @@
     const submit = document.getElementById('chat-submit');
     const clearButton = document.getElementById('chat-clear');
     const avatarIcon = '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>';
+    const calendarUrl = "{% url 'scheduler:calendar' %}";
+    const applyUrl = "{% url 'ai_assistant:chat_apply' %}";
     let busy = false;
+    window.studyflowChatBusy = function () { return busy; };
 
     function scrollToBottom() {
         log.scrollTop = log.scrollHeight;
@@ -100,7 +152,10 @@
         const bubble = document.createElement('div');
         bubble.className = 'chat-bubble';
         bubble.textContent = text;
-        row.appendChild(bubble);
+        const body = document.createElement('div');
+        body.className = 'chat-msg__body';
+        body.appendChild(bubble);
+        row.appendChild(body);
         log.appendChild(row);
         scrollToBottom();
         return bubble;
@@ -115,6 +170,133 @@
         }
         return bubble;
     }
+
+    function buildPlanCard(plan) {
+        const card = document.createElement('div');
+        card.className = 'chat-plan' + (plan.applied ? ' chat-plan--applied' : '');
+        card.dataset.totalBlocks = plan.total_blocks || 0;
+
+        const head = document.createElement('div');
+        head.className = 'chat-plan__head';
+        const title = document.createElement('strong');
+        title.textContent = 'Kế hoạch đề xuất';
+        const summary = document.createElement('span');
+        summary.textContent = (plan.total_blocks || 0) + ' khung · ' + (plan.total_minutes || 0) + ' phút';
+        head.appendChild(title);
+        head.appendChild(summary);
+        card.appendChild(head);
+
+        const blocks = plan.blocks || [];
+        if (blocks.length) {
+            const list = document.createElement('ul');
+            list.className = 'chat-plan__blocks';
+            blocks.forEach(function (block) {
+                const item = document.createElement('li');
+                const when = document.createElement('span');
+                when.className = 'chat-plan__when';
+                when.textContent = block.day + ' · ' + block.start + '–' + block.end;
+                const what = document.createElement('span');
+                what.className = 'chat-plan__what';
+                what.textContent = block.title;
+                item.appendChild(when);
+                item.appendChild(what);
+                list.appendChild(item);
+            });
+            card.appendChild(list);
+            if ((plan.total_blocks || 0) > blocks.length) {
+                const more = document.createElement('p');
+                more.className = 'chat-plan__more';
+                more.textContent = 'Chỉ hiện ' + blocks.length + ' khung đầu; còn ' +
+                    plan.total_blocks + ' khung trong lịch.';
+                card.appendChild(more);
+            }
+        } else {
+            const empty = document.createElement('p');
+            empty.className = 'chat-plan__empty';
+            empty.textContent = 'Chưa có khung học nào được tạo. Xem lý do bên dưới hoặc thử lại sau khi thêm deadline.';
+            card.appendChild(empty);
+        }
+
+        (plan.report || []).forEach(function (reportItem) {
+            const list = card.querySelector('.chat-plan__report');
+            const target = list || document.createElement('ul');
+            if (!list) {
+                target.className = 'chat-plan__report';
+                card.appendChild(target);
+            }
+            const item = document.createElement('li');
+            item.textContent = reportItem.title + ': thiếu ' +
+                reportItem.missing_minutes + ' phút — ' + reportItem.reason;
+            target.appendChild(item);
+        });
+
+        const note = document.createElement('p');
+        note.className = 'chat-plan__note';
+        note.textContent = 'Áp dụng sẽ thay các khung tự động hiện có; khung đã khóa được giữ nguyên. Có thể hoàn tác ở trang Lịch.';
+        card.appendChild(note);
+
+        const actions = document.createElement('div');
+        actions.className = 'chat-plan__actions';
+        if (plan.applied) {
+            const applied = document.createElement('span');
+            applied.className = 'chat-plan__applied';
+            applied.textContent = 'Đã áp dụng ' + (plan.applied_created || 0) + ' khung';
+            actions.appendChild(applied);
+        } else if (plan.total_blocks) {
+            const applyButton = document.createElement('button');
+            applyButton.type = 'button';
+            applyButton.className = 'btn btn--primary btn--sm';
+            applyButton.setAttribute('data-chat-apply', '');
+            applyButton.textContent = 'Áp dụng';
+            applyButton.disabled = true;
+            actions.appendChild(applyButton);
+        }
+        const calendar = document.createElement('a');
+        calendar.className = 'btn btn--secondary btn--sm';
+        calendar.href = calendarUrl;
+        calendar.textContent = 'Xem trên lịch';
+        actions.appendChild(calendar);
+        card.appendChild(actions);
+        return card;
+    }
+
+    function markPlanSaved(planCard, messageId) {
+        if (!planCard || !messageId) return;
+        planCard.dataset.messageId = messageId;
+        const applyButton = planCard.querySelector('[data-chat-apply]');
+        if (applyButton) applyButton.disabled = false;
+    }
+
+    document.addEventListener('click', async function (event) {
+        const button = event.target.closest('[data-chat-apply]');
+        if (!button || button.disabled) return;
+        const card = button.closest('.chat-plan');
+        const messageId = card && card.dataset.messageId;
+        if (!messageId) return;
+        button.disabled = true;
+        try {
+            const response = await fetch(applyUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': '{{ csrf_token }}'
+                },
+                body: JSON.stringify({message_id: messageId})
+            });
+            const data = await response.json().catch(function () { return {}; });
+            if (!response.ok) {
+                throw new Error(data.message || 'Không áp dụng được kế hoạch. Hãy thử lại.');
+            }
+            const applied = document.createElement('span');
+            applied.className = 'chat-plan__applied';
+            applied.textContent = 'Đã áp dụng ' + (data.created || 0) + ' khung';
+            button.replaceWith(applied);
+            card.classList.add('chat-plan--applied');
+        } catch (error) {
+            button.disabled = false;
+            showError(error.message);
+        }
+    });
 
     function resizeInput() {
         input.style.height = 'auto';
@@ -217,6 +399,7 @@
         let watchdog = null;
         let replyText = '';
         let streamError = null;
+        let planCard = null;
 
         // Đồng hồ chỉ canh khoảng lặng: câu trả lời dài không bị cắt oan.
         function armWatchdog() {
@@ -270,7 +453,15 @@
                     const frame = buffer.slice(0, split);
                     buffer = buffer.slice(split + 2);
                     const parsed = parseStreamFrame(frame);
-                    if (parsed && parsed.name === 'error') {
+                    if (parsed && parsed.name === 'plan') {
+                        planCard = buildPlanCard(parsed.payload);
+                        if (pending.parentNode) {
+                            pending.parentNode.insertBefore(planCard, pending.nextSibling);
+                        }
+                        scrollToBottom();
+                    } else if (parsed && parsed.name === 'saved') {
+                        markPlanSaved(planCard, parsed.payload.message_id);
+                    } else if (parsed && parsed.name === 'error') {
                         streamError = parsed.payload.message || 'AI gặp lỗi khi trả lời.';
                     } else if (parsed && typeof parsed.payload.delta === 'string') {
                         if (firstDelta) {
